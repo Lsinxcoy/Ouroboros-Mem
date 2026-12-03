@@ -34,7 +34,11 @@ CREATE TABLE IF NOT EXISTS items (
   polarity       INTEGER NOT NULL DEFAULT 0,
   scope          TEXT NOT NULL DEFAULT 'default',
   support        INTEGER NOT NULL DEFAULT 0,
-  version        INTEGER NOT NULL DEFAULT 0
+  version        INTEGER NOT NULL DEFAULT 0,
+  node_type      TEXT NOT NULL DEFAULT 'concept',
+  memory_type    TEXT NOT NULL DEFAULT 'normal',
+  network        TEXT NOT NULL DEFAULT 'semantic',
+  memory_tier    TEXT NOT NULL DEFAULT 'long_term'
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_items_hash ON items(hash);
 CREATE INDEX IF NOT EXISTS ix_items_kind ON items(kind);
@@ -73,7 +77,11 @@ CREATE TABLE IF NOT EXISTS chunks (
   provenance TEXT, raw TEXT,
   valid_from REAL, valid_to REAL,
   scope TEXT NOT NULL DEFAULT 'default',
-  support INTEGER NOT NULL DEFAULT 0
+  support INTEGER NOT NULL DEFAULT 0,
+  node_type TEXT NOT NULL DEFAULT 'concept',
+  memory_type TEXT NOT NULL DEFAULT 'normal',
+  network TEXT NOT NULL DEFAULT 'semantic',
+  memory_tier TEXT NOT NULL DEFAULT 'long_term'
 );
 
 CREATE TABLE IF NOT EXISTS tombstones (

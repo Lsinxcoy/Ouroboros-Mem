@@ -94,7 +94,12 @@ class Store:
                            ("scope", "TEXT NOT NULL DEFAULT 'default'"),
                            ("support", "INTEGER NOT NULL DEFAULT 0"),
                            # P2-5：内容版本账本
-                           ("version", "INTEGER NOT NULL DEFAULT 0")):
+                           ("version", "INTEGER NOT NULL DEFAULT 0"),
+                           # legacy core四套分类轴（P0 Task 2）：只加元数据列，不改 kind。
+                           ("node_type", "TEXT NOT NULL DEFAULT 'concept'"),
+                           ("memory_type", "TEXT NOT NULL DEFAULT 'normal'"),
+                           ("network", "TEXT NOT NULL DEFAULT 'semantic'"),
+                           ("memory_tier", "TEXT NOT NULL DEFAULT 'long_term'")):
             if name not in cols:
                 self._conn.execute(f"ALTER TABLE items ADD COLUMN {name} {decl}")
         # chunks 需要可检索：score_items 要 last_access / decay_rate / importance /
@@ -118,7 +123,12 @@ class Store:
                            ("valid_from", "REAL"), ("valid_to", "REAL"),
                            # P3-2 / P2-4
                            ("scope", "TEXT NOT NULL DEFAULT 'default'"),
-                           ("support", "INTEGER NOT NULL DEFAULT 0")):
+                           ("support", "INTEGER NOT NULL DEFAULT 0"),
+                           # legacy core四套分类轴（P0 Task 2）
+                           ("node_type", "TEXT NOT NULL DEFAULT 'concept'"),
+                           ("memory_type", "TEXT NOT NULL DEFAULT 'normal'"),
+                           ("network", "TEXT NOT NULL DEFAULT 'semantic'"),
+                           ("memory_tier", "TEXT NOT NULL DEFAULT 'long_term'")):
             if name not in ccols:
                 self._conn.execute(f"ALTER TABLE chunks ADD COLUMN {name} {decl}")
         # 老库回填：没有 valid_from 的行视为「自创建起有效」
@@ -136,6 +146,11 @@ class Store:
         for name, decl in (("steps", "TEXT"), ("failure_component", "TEXT")):
             if name not in tcols:
                 self._conn.execute(f"ALTER TABLE task_traces ADD COLUMN {name} {decl}")
+        # Taxonomy 索引必须在加列之后建（老库 DDL 执行时列还不存在）。
+        for table in ("items", "chunks"):
+            for col in ("node_type", "memory_type", "network", "memory_tier"):
+                self._conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS ix_{table}_{col} ON {table}({col})")
         self._commit()
 
     # ---- 读取 ----
@@ -372,8 +387,9 @@ class Store:
                source_trust, authority, provenance, tainted, tier, importance, importance_llm,
                confidence, created_at, last_access, access_count, decay_rate, negative, hash,
                compiled_at, split, content_bg, valid_from, valid_to, depth,
-               slot, polarity, scope, support, version)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               slot, polarity, scope, support, version,
+               node_type, memory_type, network, memory_tier)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (item["id"], item["kind"], item["content"],
              json.dumps(item.get("structured"), ensure_ascii=False) if item.get("structured") else None,
              item["source_type"], item.get("source_ref"), item["source_trust"],
@@ -390,7 +406,11 @@ class Store:
              item.get("slot"), int(item.get("polarity") or 0),
              item.get("scope") or "default",
              int(item["support"]) if item.get("support") is not None else 0,
-             int(item.get("version") or 0)),
+             int(item.get("version") or 0),
+             item.get("node_type") or "concept",
+             item.get("memory_type") or "normal",
+             item.get("network") or "semantic",
+             item.get("memory_tier") or "long_term"),
         )
         self._commit()
 

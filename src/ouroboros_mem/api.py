@@ -21,6 +21,7 @@ from .provenance import ProvenanceLedger
 from .queue import ImportanceQueue
 from .retrieval import score_items, violation_of, rrf_fuse, unit_rows
 from .store import HEBBIAN_ETA, HEBBIAN_LAMBDA, EDGE_W_CAP
+from .taxonomy import resolve_taxonomy
 from .guards import safe_context, write_guard
 from .rules import (
     AUTHORITY_BY_RANK, AUTHORITY_RANK, KIND_DECAY, VALID_KINDS, authority_of, conflict_with,
@@ -214,7 +215,11 @@ class MemoryCore:
               slot: str | None = None,
               scope: str | None = None,
               support: int | None = None,
-              polarity: int | None = None) -> dict:
+              polarity: int | None = None,
+              node_type: str | None = None,
+              memory_type: str | None = None,
+              network: str | None = None,
+              memory_tier: str | None = None) -> dict:
         """`split=None` → 自动按内容散列分到 dev/heldout（同一内容永远同一边）。
 
         显式传 `"dev"` / `"heldout"` 时以调用方为准（审计/测试用）。
@@ -247,6 +252,14 @@ class MemoryCore:
         now = self._clock()
         trust = float(source["trust"])
         st = dict(structured or {})
+        tax = resolve_taxonomy(
+            kind, content, st,
+            node_type=node_type, memory_type=memory_type,
+            network=network, memory_tier=memory_tier,
+        )
+        tax_source = "explicit" if any(
+            v is not None for v in (node_type, memory_type, network, memory_tier)
+        ) else "classified"
         slot_val = slot or slot_of(st)
         if slot_val:
             st["slot"] = slot_val
@@ -317,7 +330,10 @@ class MemoryCore:
                         detail={"status": "merged"})
             return {"id": dup["id"], "status": "merged", "audit_id": dup["id"],
                     "importance": dup["importance"], "split": dup.get("split"),
-                    "authority": merged, "tainted": int(dup.get("tainted") or 0) or tainted}
+                    "authority": merged, "tainted": int(dup.get("tainted") or 0) or tainted,
+                    "taxonomy": {k: dup.get(k) for k in
+                                 ("node_type", "memory_type", "network", "memory_tier")},
+                    "taxonomy_source": "merged"}
 
         # ⑤ 冲突：新建负知识，不改旧条目  # paper:2602.00415 §3
         contradict_id = None
@@ -397,6 +413,8 @@ class MemoryCore:
             "depth": depth_of(kind, content, source_type=str(source["type"])),
             "slot": slot_val, "polarity": polarity_val,
             "scope": scope_val, "support": support_val, "version": 0,
+            "node_type": tax["node_type"], "memory_type": tax["memory_type"],
+            "network": tax["network"], "memory_tier": tax["memory_tier"],
         }, token=self._writer_token)
         # P2-5：内容版本账本（原文 v0）
         self._store.add_version(item_id, 0, content, now, "write", provenance.get("parents"))
@@ -440,7 +458,8 @@ class MemoryCore:
                 "importance": imp, "split": split,
                 "authority": authority, "tainted": tainted,
                 "superseded": supersede_ids, "slot": slot_val,
-                "scope": scope_val, "polarity": polarity_val}
+                "scope": scope_val, "polarity": polarity_val,
+                "taxonomy": tax, "taxonomy_source": tax_source}
 
     @_transactional
     def apply_operations(self, ops: list[dict], *, source: dict | None = None) -> dict:
@@ -1136,6 +1155,14 @@ class MemoryCore:
             rows = [r for r in rows if r["kind"] == f["kind"]]
         if f.get("tier") is not None:
             rows = [r for r in rows if r["tier"] == f["tier"]]
+        for _tax_key in ("node_type", "memory_type", "network", "memory_tier"):
+            _want = f.get(_tax_key)
+            if _want is not None:
+                if isinstance(_want, (list, tuple, set)):
+                    _wants = set(str(x) for x in _want)
+                    rows = [r for r in rows if str(r.get(_tax_key)) in _wants]
+                else:
+                    rows = [r for r in rows if str(r.get(_tax_key)) == str(_want)]
         if f.get("source_type") is not None:
             rows = [r for r in rows if r["source_type"] == f["source_type"]]
         if f.get("min_importance") is not None:
