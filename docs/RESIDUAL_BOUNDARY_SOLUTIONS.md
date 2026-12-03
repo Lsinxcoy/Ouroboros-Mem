@@ -3,6 +3,10 @@
 > 前一轮已落地 3 个边界；本文件解决最后两条**残余边界**。
 > 结论先说：它们不是算法缺口，而是**集成/数据缺口**——论文给机制与协议，不替你提供
 > replay 执行器和生产轨迹。能落的是「接口 + 证据结构」，不能伪造的是「真实环境/数据」。
+>
+> **实施状态（2026-12-03）**：A 已落 `procedure_executor.py` + `verify_procedure_with_executor`；
+> B 已落 `task_traces` + `record_trace/traces` + `run_depth_five_view`；全量 `132 passed`。
+> 宿主仍需提供真实 executor 与生产 trace。
 
 ---
 

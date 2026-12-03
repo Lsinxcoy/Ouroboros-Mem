@@ -88,6 +88,31 @@ CREATE TABLE IF NOT EXISTS item_versions (
 );
 CREATE INDEX IF NOT EXISTS ix_versions_item ON item_versions(item_id);
 
+-- P3-4 残余边界：生产任务轨迹。只记录可审计字段；outcome/gold 由宿主回填。
+CREATE TABLE IF NOT EXISTS task_traces (
+  trace_id        TEXT PRIMARY KEY,
+  ts              REAL NOT NULL,
+  session         TEXT,
+  generation      INTEGER NOT NULL DEFAULT 0,
+  harness_version TEXT,
+  snapshot_id     TEXT,
+  query           TEXT,
+  retrieved_ids   TEXT,
+  answer          TEXT,
+  gold            TEXT,
+  outcome         INTEGER,
+  tokens          INTEGER,
+  split           TEXT NOT NULL DEFAULT 'dev',
+  relation_type   TEXT,
+  source          TEXT,
+  parent_trace    TEXT,
+  detail          TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_traces_ts ON task_traces(ts);
+CREATE INDEX IF NOT EXISTS ix_traces_split ON task_traces(split);
+CREATE INDEX IF NOT EXISTS ix_traces_gen ON task_traces(generation);
+CREATE INDEX IF NOT EXISTS ix_traces_session ON task_traces(session);
+
 
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -13,6 +13,7 @@ SUPERSEDE_FACTOR = 0.5  # P8: E-17
 
 from .consolidate import is_key, summarize, window_chunks
 from .hash import content_hash, normalize
+from .procedure_executor import collect_procedure_probes
 from .queue import ImportanceQueue
 from .retrieval import score_items, violation_of, rrf_fuse, unit_rows
 from .store import HEBBIAN_ETA, HEBBIAN_LAMBDA, EDGE_W_CAP
@@ -149,6 +150,28 @@ class MemoryCore:
         加了槽位而行为不变，等于假进化。
         """
         return sorted(set(self._config) - self._slots_read)
+
+    # ---------------------------------------------------------------- trace
+    def record_trace(self, trace: dict) -> dict:
+        """P3-4：写入生产轨迹；同一 trace_id 再次写入用于回填 outcome/gold。"""
+        now = float(trace.get("ts") or self._clock())
+        tid = str(trace.get("trace_id") or f"TR-{int(now)}-{uuid.uuid4().hex[:8]}")
+        rec = dict(trace)
+        rec.update({"trace_id": tid, "ts": now,
+                    "split": str(trace.get("split") or "dev"),
+                    "generation": int(trace.get("generation") or 0),
+                    "source": trace.get("source") or "host"})
+        self._store.record_trace(rec)
+        self._store.log(now, "trace", tid,
+                        {"query": str(rec.get("query") or "")[:80],
+                         "split": rec["split"], "generation": rec["generation"],
+                         "outcome": rec.get("outcome")})
+        return {"trace_id": tid, "recorded": True, "ts": now}
+
+    def traces(self, *, split: str | None = None, generation: int | None = None,
+               session: str | None = None, limit: int | None = None) -> list[dict]:
+        return self._store.traces(split=split, generation=generation,
+                                  session=session, limit=limit)
 
     # ---------------------------------------------------------------- write
     @_transactional
@@ -756,6 +779,42 @@ class MemoryCore:
                 "id": r["id"], "previous": proc["id"],
                 "verification": verification}
 
+    def verify_procedure_with_executor(self, name: str, executor,
+                                       cases: list[dict], *,
+                                       parent: dict | None = None,
+                                       repeat: int = 2,
+                                       sealed: bool = True,
+                                       scope: str | None = None) -> dict:
+        """P3-1 集成边界：把 replay 执行器结果汇成 probes 后走同一验证门。
+
+        `executor` 必须实现 `snapshot/restore/run`。若 no-op 能通过或 source
+        oracle 不通过，返回 `environment_insufficient`，**不**把环境缺陷记成
+        程序能力缺陷，也不写 confirmed。
+        """
+        proc = self.get_procedure(name, scope=scope)
+        if not proc:
+            return {"verified": False, "reason": "not-found"}
+        collected = collect_procedure_probes(
+            executor, proc, cases, parent=parent, repeat=repeat, sealed=sealed)
+        env = collected.get("environment") or {}
+        self._store.log(self._clock(), "procedure_executor", proc["id"],
+                        {"procedure": name, "environment_ok": bool(env.get("ok")),
+                         "reasons": list(env.get("reasons") or [])})
+        if not env.get("ok"):
+            return {"verified": False, "status": proc.get("status") or "draft",
+                    "reason": "environment_insufficient",
+                    "reasons": list(env.get("reasons") or []),
+                    "probes": collected.get("probes") or {},
+                    "records": len(collected.get("records") or [])}
+        out = self.verify_procedure(name, probes=collected["probes"],
+                                    repeat=repeat, sealed=sealed,
+                                    matched_control=bool(parent is not None),
+                                    scope=scope)
+        out["environment"] = env
+        out["records"] = len(collected.get("records") or [])
+        out["probes"] = collected.get("probes") or {}
+        return out
+
     def get_procedure(self, name: str, *, scope: str | None = None) -> dict | None:
         for it in reversed(self._store.all_items(include_metric=True)):
             if it["kind"] != "procedural":
@@ -964,7 +1023,9 @@ class MemoryCore:
               max_tokens: int | None = None,
               rerank=None,
               share: bool = False,
-              return_meta: bool = False):
+              return_meta: bool = False,
+              trace: bool = False,
+              trace_meta: dict | None = None):
         """`track=False` = **只读查询**：不写 last_access / access_count / 复核队列。
 
         评测必须只读（T27 ⑤）：实测同一 cfg、同一库连跑两次得 1.0 与 0.923 ——
@@ -1167,6 +1228,24 @@ class MemoryCore:
                 used += cost
             out, budget_used = packed, used
         qid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
+        trace_id = None
+        if trace:
+            tmeta = dict(trace_meta or {})
+            trace_id = self.record_trace({
+                "ts": now, "query": q, "session": tmeta.get("session"),
+                "generation": tmeta.get("generation", 0),
+                "harness_version": tmeta.get("harness_version"),
+                "snapshot_id": tmeta.get("snapshot_id"),
+                "retrieved_ids": [h["item"]["id"] for h in out],
+                "answer": (str(out[0]["item"].get("content") or "")[:200] if out else None),
+                "gold": tmeta.get("gold"), "outcome": tmeta.get("outcome"),
+                "tokens": budget_used, "split": tmeta.get("split") or "dev",
+                "relation_type": tmeta.get("relation_type"),
+                "source": tmeta.get("source") or "host",
+                "parent_trace": tmeta.get("parent_trace"),
+                "detail": {"query_id": qid, "safe": bool(safe), "scope": scope,
+                           "k": k, "levels": list(levels)},
+            })["trace_id"]
         self._store.log(now, "query", None,
                         {"q": q[:80], "k": k, "hits": len(hits[:k]),
                          "levels": list(levels), "query_id": qid,
@@ -1188,6 +1267,7 @@ class MemoryCore:
                                       or h["item"].get("polarity") == -1],
                 "vetoed": [h for h in out if h.get("superseded_by")],
                 "query_id": qid,
+                "trace_id": trace_id,
                 "safe": bool(safe),
                 "scope": scope,
                 "plan": plan,

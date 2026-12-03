@@ -613,6 +613,64 @@ class Store:
             "SELECT COUNT(*) FROM items WHERE kind='reflective' "
             "AND json_extract(structured,'$.episode')=?", (episode,)).fetchone()[0]
 
+    def record_trace(self, trace: dict) -> None:
+        """P3-4：写入一条生产任务轨迹（同 trace_id 覆盖，供 outcome 回填）。"""
+        detail = trace.get("detail")
+        if not isinstance(detail, str):
+            detail = json.dumps(detail, ensure_ascii=False) if detail is not None else None
+        self._conn.execute(
+            "INSERT OR REPLACE INTO task_traces"
+            " (trace_id, ts, session, generation, harness_version, snapshot_id,"
+            "  query, retrieved_ids, answer, gold, outcome, tokens, split,"
+            "  relation_type, source, parent_trace, detail)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (str(trace["trace_id"]), float(trace.get("ts") or 0.0),
+             trace.get("session"), int(trace.get("generation") or 0),
+             trace.get("harness_version"), trace.get("snapshot_id"),
+             trace.get("query"), json.dumps(trace.get("retrieved_ids") or [],
+                                           ensure_ascii=False),
+             trace.get("answer"), trace.get("gold"),
+             None if trace.get("outcome") is None else int(trace.get("outcome")),
+             None if trace.get("tokens") is None else int(trace.get("tokens")),
+             str(trace.get("split") or "dev"), trace.get("relation_type"),
+             trace.get("source"), trace.get("parent_trace"), detail))
+        self._commit()
+
+    def traces(self, *, split: str | None = None, generation: int | None = None,
+               session: str | None = None, limit: int | None = None) -> list[dict]:
+        """按 split/generation/session 读取轨迹；结果按 ts 升序，便于回放。"""
+        conds: list[str] = []
+        params: list = []
+        if split is not None:
+            conds.append("split = ?")
+            params.append(str(split))
+        if generation is not None:
+            conds.append("generation = ?")
+            params.append(int(generation))
+        if session is not None:
+            conds.append("session = ?")
+            params.append(str(session))
+        sql = "SELECT * FROM task_traces"
+        if conds:
+            sql += " WHERE " + " AND ".join(conds)
+        sql += " ORDER BY ts, trace_id"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        out = []
+        for row in self._conn.execute(sql, params).fetchall():
+            d = dict(row)
+            try:
+                d["retrieved_ids"] = json.loads(d["retrieved_ids"]) if d["retrieved_ids"] else []
+            except (json.JSONDecodeError, TypeError):
+                d["retrieved_ids"] = []
+            try:
+                d["detail"] = json.loads(d["detail"]) if d.get("detail") else None
+            except (json.JSONDecodeError, TypeError):
+                pass
+            out.append(d)
+        return out
+
     # ---- 内部 ----
     @staticmethod
     def _row(row: sqlite3.Row) -> dict:

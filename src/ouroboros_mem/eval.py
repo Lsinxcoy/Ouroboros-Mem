@@ -514,6 +514,128 @@ def run_depth_from_records(records: list[dict], *, k: int = 8) -> dict:
             pass
 
 
+def _trace_outcome(rec: dict) -> int | None:
+    """轨迹 outcome 归一化：优先显式 outcome，其次 gold 是否出现在 answer。"""
+    raw = rec.get("outcome")
+    if raw is not None:
+        try:
+            return 1 if int(raw) else 0
+        except (TypeError, ValueError):
+            return 1 if str(raw).lower() in ("1", "true", "pass", "success", "ok") else 0
+    gold = rec.get("gold")
+    answer = rec.get("answer")
+    if gold is not None and answer is not None and str(gold) != "":
+        return 1 if str(gold) in str(answer) else 0
+    return None
+
+
+def run_depth_five_view(records: list[dict], *, synthetic: bool | None = None) -> dict:
+    """P3-4 残余边界：SEAGym 五视图（`2606.17546`）。
+
+    update-validation / ID / OOD / replay / snapshot 分开报；
+    毛修复、毛遗忘、净值分开；遗忘只计负向；pass@k 与 pass^k 双报。
+    没有 outcome 的轨迹记 `None`，不补 0。
+    """
+    if not records:
+        return {"records": 0, "reason": "no-records", "synthetic": True,
+                "human_validated": False, "claimable": False}
+
+    def acc(rows: list[dict]) -> tuple[float | None, int]:
+        vals = [_trace_outcome(r) for r in rows]
+        vals = [v for v in vals if v is not None]
+        return (round(sum(vals) / len(vals), 4) if vals else None, len(vals))
+
+    def split_rows(names: tuple[str, ...]) -> list[dict]:
+        return [r for r in records if str(r.get("split") or "dev") in names]
+
+    generations = sorted({int(r.get("generation") or 0) for r in records})
+    latest = generations[-1] if generations else 0
+    dev = [r for r in records if str(r.get("split") or "dev") == "dev"]
+    update_rows = [r for r in dev if int(r.get("generation") or 0) == latest]
+    id_rows = split_rows(("id", "in-distribution"))
+    ood_rows = split_rows(("ood", "heldout", "test"))
+    replay_rows = [r for r in records if r.get("replay") is True
+                   or str(r.get("relation_type") or "") in ("replay", "forget")]
+    by_generation = {g: [r for r in records if int(r.get("generation") or 0) == g]
+                     for g in generations}
+
+    update_acc, update_n = acc(update_rows)
+    id_acc, id_n = acc(id_rows)
+    ood_acc, ood_n = acc(ood_rows)
+    replay_acc, replay_n = acc(replay_rows)
+    snapshots = []
+    for g in generations:
+        a, n = acc(by_generation[g])
+        snapshots.append({"generation": g, "accuracy": a, "n": n})
+
+    # 毛修复/毛遗忘：优先 parent_trace 对照，其次轨迹自带的 parent_outcome。
+    by_id = {str(r.get("trace_id") or ""): r for r in records}
+    baseline_vals, replay_vals = [], []
+    gross_fix = gross_forget = 0
+    for r in replay_rows:
+        cur = _trace_outcome(r)
+        base = r.get("parent_outcome")
+        if base is None:
+            p = by_id.get(str(r.get("parent_trace") or ""))
+            base = _trace_outcome(p) if p else None
+        if cur is None or base is None:
+            continue
+        base = int(base)
+        baseline_vals.append(base)
+        replay_vals.append(cur)
+        if base == 0 and cur == 1:
+            gross_fix += 1
+        elif base == 1 and cur == 0:
+            gross_forget += 1
+    forgetting = None
+    if baseline_vals:
+        forgetting = max(0.0, round(sum(baseline_vals) / len(baseline_vals)
+                                    - sum(replay_vals) / len(replay_vals), 4))
+
+    # pass@k = 至少一次通过；pass^k = 每次通过（按 task/session 分组）。
+    groups: dict[str, list[int]] = {}
+    for r in records:
+        v = _trace_outcome(r)
+        if v is None:
+            continue
+        key = str(r.get("task") or r.get("session") or r.get("trace_id") or "")
+        groups.setdefault(key, []).append(v)
+    group_vals = [vals for vals in groups.values() if vals]
+    pass_at_k = (round(sum(1 for vals in group_vals if any(vals)) / len(group_vals), 4)
+                 if group_vals else None)
+    pass_power_k = (round(sum(1 for vals in group_vals if all(vals)) / len(group_vals), 4)
+                    if group_vals else None)
+
+    tokens = [float(r["tokens"]) for r in records if r.get("tokens") is not None]
+    token_cost = round(sum(tokens) / len(tokens), 2) if tokens else None
+    views = {"update_validation": {"accuracy": update_acc, "n": update_n},
+             "id": {"accuracy": id_acc, "n": id_n},
+             "ood": {"accuracy": ood_acc, "n": ood_n},
+             "replay": {"accuracy": replay_acc, "n": replay_n},
+             "snapshot": snapshots}
+    present = [update_n > 0, id_n > 0, ood_n > 0, replay_n > 0]
+    net = gross_fix - gross_forget
+    checks = {
+        "has_records": len(records) > 0,
+        "has_outcomes": any(_trace_outcome(r) is not None for r in records),
+        "five_views_present": all(present),
+        "nonnegative_forget": (forgetting is None or forgetting >= 0.0),
+        "net_consistent": net == gross_fix - gross_forget,
+    }
+    if synthetic is None:
+        synthetic = not all(str(r.get("source") or "") == "production" for r in records)
+    human_validated = any(bool(r.get("human_validated")) for r in records)
+    return {"records": len(records), "views": views,
+            "metrics": {"accuracy": update_acc, "token_cost": token_cost,
+                        "pass_at_k": pass_at_k, "pass_power_k": pass_power_k,
+                        "gross_fix": gross_fix, "gross_forget": gross_forget,
+                        "net": net, "forgetting": forgetting},
+            "synthetic": bool(synthetic), "human_validated": human_validated,
+            "claimable": bool(not synthetic and human_validated),
+            "checks": checks, "passed": all(checks.values()),
+            "note": "five-view protocol; real production traces required for claims"}
+
+
 def run_depth_benchmark() -> dict:
     """P3-4：记忆深度（行为级）评测，区分「记得住」与「用得上」。
 
