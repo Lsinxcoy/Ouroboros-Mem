@@ -437,6 +437,11 @@ class MemoryCore:
         slot = target.get("slot") or source.get("slot")
         if slot and target.get("slot") != source.get("slot"):
             raise InvalidPayload("cannot fuse different slots")
+        # P2-2：跨 authority/split 不融合（防污染与 heldout 泄漏）
+        if str(target.get("split")) != str(source.get("split")):
+            raise InvalidPayload("cannot fuse across splits")
+        if str(target.get("authority")) != str(source.get("authority")):
+            raise InvalidPayload("cannot fuse across authority levels")
         pt = int(target.get("polarity") or 0)
         ps = int(source.get("polarity") or 0)
         if (pt == -1) != (ps == -1):
