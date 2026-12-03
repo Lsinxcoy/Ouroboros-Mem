@@ -19,6 +19,9 @@ def test_P2a_fuse_compatible_same_slot(mem, src_ok):
     assert "类型注解" in out["content"]
     assert mem._store.get(b["id"])["valid_to"] is not None
     assert mem.versions(a["id"])
+    # 融合后 content_bg 必须同步，否则新正文检索不到
+    hits = mem.query("类型注解", k=5, track=False)
+    assert any(h["item"]["id"] == a["id"] for h in hits)
 
 
 def test_P2a_fuse_refuses_contradiction(mem, src_ok):

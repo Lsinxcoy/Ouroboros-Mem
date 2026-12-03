@@ -198,8 +198,8 @@ class Store:
                        importance: float | None = None, tainted: int | None = None,
                        provenance: dict | None = None) -> bool:
         """P2-1：融合后的正文/哈希/重要度/污点一次更新（不新建条目）。"""
-        sets = ["content=?", "hash=?", "version=version+1"]
-        vals: list = [str(content), str(digest)]
+        sets = ["content=?", "hash=?", "content_bg=?", "version=version+1"]
+        vals: list = [str(content), str(digest), self.encode_bigrams(str(content))]
         if importance is not None:
             sets.append("importance=MAX(importance, ?)")
             vals.append(float(importance))
