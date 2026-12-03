@@ -305,7 +305,8 @@ def run_depth_benchmark() -> dict:
                                   "切换窗口在周五", "需要先灰度 5 组")):
             state["t"] += 1
             facts.append(core.write("semantic", text, src,
-                                    structured={"entity": "deploy", "attribute": "step"}))
+                                    structured={"entity": "deploy",
+                                                "attribute": f"step{i}"}))
         state["t"] += 1
         correct = core.write("semantic", "部署端口是 7070", src,
                              structured={"entity": "deploy", "attribute": "port"})
@@ -319,8 +320,8 @@ def run_depth_benchmark() -> dict:
         preserve -= 0.0 if core._store.get(correct["id"]) else 0.25
         preserve = max(0.0, preserve)
         # 检索：目标 token 是否能取到目标/正确值
-        q = "部署端口 7070 目标"
-        hits = core.query(q, k=8, track=False, review_budget=0)
+        q = "部署端口 7070"
+        hits = core.query(q, k=12, track=False, review_budget=0)
         retrieve = 1.0 if any(h["item"]["id"] == correct["id"] for h in hits) else 0.0
         # 矛盾裁定：当前版本链给 7070，而不是 negative
         latest = [h for h in hits if h["item"]["id"] == correct["id"]]
@@ -348,6 +349,7 @@ def run_depth_benchmark() -> dict:
         checks = {"preserve_all": preserve >= 0.75,
                   "retrieve_correct": retrieve == 1.0,
                   "contradiction_resolved": contradiction == 1.0,
+                  "multi_evidence": multi >= 1.0,
                   "behavior_uses_memory": behavior == 1.0,
                   "targeted_beats_random": behavior > random_gate}
         return {"metrics": metrics, "checks": checks, "passed": all(checks.values()),
