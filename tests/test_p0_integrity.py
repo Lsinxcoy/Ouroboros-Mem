@@ -26,6 +26,26 @@ def test_P0a_write_is_atomic(mem, src_ok, monkeypatch):
     assert calls["n"] >= 1
 
 
+def test_P0a2_deterministic_executor_is_ordered_and_atomic(mem, src_ok):
+    """P0-1：ADD/UPDATE/DELETE 按序执行；中间失败整批回滚。"""
+    out = mem.apply_operations([
+        {"op": "ADD", "kind": "semantic", "content": "初始值 1",
+         "structured": {"entity": "x", "attribute": "v"}},
+        {"op": "NOOP"},
+        {"op": "ADD", "kind": "semantic", "content": "第二值 2",
+         "structured": {"entity": "y", "attribute": "v"}},
+    ], source=src_ok)
+    assert [r["op"] for r in out["results"]] == ["ADD", "NOOP", "ADD"]
+    assert mem.stats()["count"] == 2
+    from ouroboros_mem.errors import InvalidPayload
+    with pytest.raises(InvalidPayload):
+        mem.apply_operations([
+            {"op": "ADD", "kind": "semantic", "content": "会回滚", "structured": {}},
+            {"op": "DELETE", "id": "M-missing"},
+        ], source=src_ok)
+    assert mem.stats()["count"] == 2
+
+
 def test_P0b_consolidation_inherits_provenance(clocked, src_ok):
     """P0-2：摘要必须继承 parents/tainted/authority，不能洗白。"""
     mem, state = clocked

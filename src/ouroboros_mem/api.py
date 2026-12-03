@@ -370,6 +370,61 @@ class MemoryCore:
                 "superseded": supersede_ids, "slot": slot_val,
                 "scope": scope_val, "polarity": polarity_val}
 
+    @_transactional
+    def apply_operations(self, ops: list[dict], *, source: dict | None = None) -> dict:
+        """P0-1 / `2611.36706`：确定性操作执行器（ADD/UPDATE/DELETE/NOOP）。
+
+        不调 LLM、不猜意图；按给定顺序逐条校验并落库。任一条失败整批回滚，
+        返回每条操作的 id/status，便于从写入操作追回原始观测。
+        """
+        if not isinstance(ops, list) or not ops:
+            raise InvalidPayload("ops must be a non-empty list")
+        default_src = source or {"type": "operator", "trust": 0.9, "ref": "apply_operations"}
+        results = []
+        for idx, op in enumerate(ops):
+            if not isinstance(op, dict):
+                raise InvalidPayload(f"op#{idx} is not an object")
+            name = str(op.get("op") or "").upper()
+            if name == "NOOP":
+                results.append({"index": idx, "op": name, "status": "noop"})
+                continue
+            if name == "ADD":
+                r = self.write(str(op.get("kind") or "semantic"),
+                               str(op.get("content") or ""),
+                               op.get("source") or default_src,
+                               importance=op.get("importance"),
+                               structured=op.get("structured"),
+                               slot=op.get("slot"), scope=op.get("scope"),
+                               support=op.get("support"), polarity=op.get("polarity"))
+            elif name == "UPDATE":
+                old_id = str(op.get("id") or "")
+                if not self._store.get(old_id):
+                    raise InvalidPayload(f"op#{idx}: update target not found: {old_id}")
+                if "content" not in op:
+                    raise InvalidPayload(f"op#{idx}: update requires content")
+                self.invalidate(old_id, reason="deterministic-update", by="apply_operations")
+                r = self.write(str(op.get("kind") or "semantic"),
+                               str(op["content"]), op.get("source") or default_src,
+                               importance=op.get("importance"),
+                               structured=op.get("structured"),
+                               slot=op.get("slot"), scope=op.get("scope"),
+                               support=op.get("support"), polarity=op.get("polarity"))
+                r["updated_from"] = old_id
+            elif name == "DELETE":
+                old_id = str(op.get("id") or "")
+                if not self._store.get(old_id):
+                    raise InvalidPayload(f"op#{idx}: delete target not found: {old_id}")
+                r = self.invalidate(old_id, reason="deterministic-delete",
+                                    by="apply_operations")
+                r["status"] = "deleted"
+            else:
+                raise InvalidPayload(f"op#{idx}: unknown op {name!r}")
+            r["index"] = idx
+            r["op"] = name
+            results.append(r)
+        return {"ops": len(results), "results": results,
+                "deterministic": True}
+
     def fuse(self, target_id: str, source_id: str) -> dict:
         """P2-1：同槽位相容记忆融合成一条（`2601.18642` 相容乘法降权、`2601.02553` 写入时合并）。
 
