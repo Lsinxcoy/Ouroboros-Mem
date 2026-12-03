@@ -20,6 +20,17 @@ def test_P1_1_hybrid_has_three_channels(mem, src_ok):
     assert hits[0]["item"]["id"]
 
 
+def test_P1_1b_hybrid_beats_single_path_on_structured_lookup(mem, src_ok):
+    """P1-1 A/B：词面不一致但槽位精确时，三路 RRF 能救回单路漏掉的候选。"""
+    target = mem.write("semantic", "服务监听 8080", src_ok, slot="deploy:port")
+    for i in range(4):
+        mem.write("semantic", f"无关背景 {i}", src_ok, slot=f"x:{i}")
+    single = mem.query("deploy port", k=10, track=False)
+    hybrid = mem.query_hybrid("deploy port", k=10)
+    assert all(h["item"]["id"] != target["id"] for h in single)   # 单路 R@1/R@10 = 0
+    assert hybrid and hybrid[0]["item"]["id"] == target["id"]      # RRF R@1 = 1
+
+
 def test_P1_2_intent_plan_and_budget(mem, src_ok):
     mem.write("semantic", "部署步骤：先灰度再切流", src_ok)
     mem.write("semantic", "部署端口 8080", src_ok)
