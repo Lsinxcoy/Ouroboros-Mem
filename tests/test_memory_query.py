@@ -1,0 +1,40 @@
+"""T07 检索与指标验收（审计层编写，CC 不得修改）。"""
+import sqlite3
+
+
+def test_metric_excluded_from_query(mem, src_ok):
+    """kind=metric 不得进入普通检索结果（否则每次查询都返回一堆指标）。"""
+    for i in range(3):
+        mem.write("metric", f"logloss={i}", src_ok,
+                  structured={"metric": "logloss", "value": float(i)})
+    mem.write("semantic", "语义条目：端口配置", src_ok)
+    hits = mem.query("端口配置", k=10)
+    assert hits, "语义条目未被召回"
+    assert all(h["item"]["kind"] != "metric" for h in hits)
+
+
+def test_series_ordered(mem, src_ok):
+    """元指标时序查询：按时间升序，值正确，不走普通检索。"""
+    for i in range(10):
+        mem.write("metric", f"improvement_productivity={i}", src_ok,
+                  structured={"metric": "improvement_productivity", "value": float(i)})
+    pts = mem.series("improvement_productivity", 0, 10)
+    assert len(pts) == 10
+    assert [p["structured"]["value"] for p in pts] == [float(i) for i in range(10)]
+
+
+def test_recency_decay(mem, src_ok, tmp_path):
+    """30 天前的条目 recency 分应显著低于刚写入的同类条目。"""
+    mem.write("semantic", "旧记忆：数据库连接串", src_ok)
+    mem.write("semantic", "新记忆：数据库连接串", src_ok)
+    con = sqlite3.connect(mem.db_path)
+    con.execute(
+        "UPDATE items SET created_at = created_at - ?, last_access = last_access - ? "
+        "WHERE content LIKE '旧记忆%'", (86400 * 30, 86400 * 30))
+    con.commit()
+    con.close()
+    hits = mem.query("数据库连接串", k=5)
+    old = [h for h in hits if h["item"]["content"].startswith("旧记忆")]
+    new = [h for h in hits if h["item"]["content"].startswith("新记忆")]
+    assert old and new
+    assert new[0]["breakdown"]["recency"] > old[0]["breakdown"]["recency"]

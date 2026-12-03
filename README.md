@@ -1,0 +1,60 @@
+# Ouroboros Mem
+
+Ouroboros 的**独立记忆核心**：写入治理、冲突/去重、权威/污点、检索排序、巩固/遗忘/反思、审计。
+
+零第三方依赖（Python 3.11 stdlib + sqlite3），可作为 MCP stdio server 被任意 agent 调用。
+
+## 快速开始
+
+```bash
+cd "this repository"
+PYTHONPATH=src python scripts/smoke.py
+```
+
+```python
+from ouroboros_mem import MemoryCore
+
+core = MemoryCore("data/memory.db")
+core.write("semantic", "用户偏好 Python 类型注解",
+           {"type": "interaction", "ref": "user:1", "trust": 0.9})
+hits = core.query("Python 类型注解", k=3)
+print(hits[0]["item"]["content"], hits[0]["breakdown"])
+```
+
+## MCP server
+
+```bash
+PYTHONPATH=src OURO_MEM_DB=data/memory.db \
+  python -m ouroboros_mem.mcp_server
+```
+
+MiMo Desktop 接入（`~/.config/mimocode/mimocode.jsonc`，新会话生效）：
+
+```jsonc
+{
+  "mcp": {
+    "ouroboros-memory": {
+      "type": "local",
+      "command": ["$HERMES_HOME/hermes-agent/venv/Scripts/python.exe",
+                  "-m", "ouroboros_mem.mcp_server"],
+      "environment": {
+        "PYTHONPATH": "this repository/src",
+        "OURO_MEM_DB": "this repository/data/memory.db"
+      },
+      "enabled": true
+    }
+  }
+}
+```
+
+工具：`memory_write` / `memory_query` / `memory_forget` / `memory_stats` / `memory_audit`。
+
+## 测试
+
+```bash
+PYTHONPATH=src python -m pytest tests -q
+```
+
+## 设计与边界
+
+见 [docs/DESIGN.md](docs/DESIGN.md)。本仓库只含记忆核心，不含进化/预言/赋能/创生四核。

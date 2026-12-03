@@ -1,0 +1,217 @@
+"""MCP stdio server for the Ouroboros memory core.
+
+Transport: one JSON-RPC 2.0 message per line on stdin/stdout (MCP stdio spec).
+Logs go to stderr; stdout is protocol-only.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import MemoryCore
+from .errors import OuroError
+
+SERVER_NAME = "ouroboros-mem"
+SERVER_VERSION = "0.1.0"
+PROTOCOL_VERSION = "2024-11-05"
+
+
+def _db_path() -> str:
+    p = os.environ.get("OURO_MEM_DB")
+    if p:
+        return str(Path(p).expanduser())
+    return str(Path(__file__).resolve().parents[2] / "data" / "memory.db")
+
+
+def _config() -> dict:
+    raw = os.environ.get("OURO_MEM_CONFIG")
+    if not raw:
+        return {}
+    try:
+        cfg = json.loads(raw)
+    except ValueError:
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+TOOLS = [
+    {
+        "name": "memory_write",
+        "description": "写入一条记忆。同内容会自动合并；冲突会按规则记录。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["kind", "content", "source"],
+            "properties": {
+                "kind": {"type": "string",
+                         "enum": ["episodic", "semantic", "procedural", "reflective", "metric"]},
+                "content": {"type": "string"},
+                "source": {
+                    "type": "object",
+                    "required": ["type", "trust"],
+                    "properties": {
+                        "type": {"type": "string"},
+                        "trust": {"type": "number", "minimum": 0, "maximum": 1},
+                        "ref": {"type": "string"},
+                        "session": {"type": "string"},
+                        "tool": {"type": "string"},
+                        "parents": {"type": "array", "items": {"type": "string"}},
+                        "tainted": {"type": "boolean"},
+                    },
+                },
+                "importance": {"type": "number", "minimum": 0, "maximum": 1},
+                "structured": {"type": "object"},
+                "split": {"type": "string", "enum": ["dev", "val", "heldout"]},
+            },
+        },
+    },
+    {
+        "name": "memory_query",
+        "description": "检索记忆，返回命中条目与分数分解（relevance/recency/importance）。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["q"],
+            "properties": {
+                "q": {"type": "string"},
+                "k": {"type": "integer", "minimum": 1, "maximum": 50, "default": 8},
+                "filters": {"type": "object"},
+                "levels": {"type": "array", "items": {"type": "string"}},
+                "track": {"type": "boolean", "default": True},
+                "as_of": {"type": "number"},
+                "include_invalid": {"type": "boolean", "default": False},
+                "expand": {"type": "integer", "minimum": 0, "default": 0},
+            },
+        },
+    },
+    {
+        "name": "memory_forget",
+        "description": "按保留度策略归档/清除；dry_run=true 时只报告候选，不动数据。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "policy": {"type": "string", "default": "retention"},
+                "dry_run": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "memory_stats",
+        "description": "库里条目总数、按 kind / tier 的分布。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "memory_audit",
+        "description": "自 since_ts 起的写入/归档/清除审计流水。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"since_ts": {"type": "number", "default": 0.0}},
+        },
+    },
+]
+
+
+class Server:
+    def __init__(self) -> None:
+        db = _db_path()
+        Path(db).parent.mkdir(parents=True, exist_ok=True)
+        self.core = MemoryCore(
+            db,
+            trust_threshold=float(os.environ.get("OURO_TRUST_THRESHOLD", "0.5")),
+            config=_config(),
+        )
+
+    def handle(self, name: str, args: dict) -> object:
+        if name == "memory_write":
+            return self.core.write(
+                kind=str(args["kind"]),
+                content=str(args["content"]),
+                source=args["source"],
+                importance=args.get("importance"),
+                structured=args.get("structured"),
+                split=args.get("split"),
+            )
+        if name == "memory_query":
+            return self.core.query(
+                q=str(args["q"]),
+                k=int(args.get("k", 8)),
+                filters=args.get("filters"),
+                levels=tuple(args["levels"]) if args.get("levels") else None,
+                track=bool(args.get("track", True)),
+                as_of=args.get("as_of"),
+                include_invalid=bool(args.get("include_invalid", False)),
+                expand=int(args.get("expand", 0)),
+            )
+        if name == "memory_forget":
+            return self.core.forget(
+                policy=str(args.get("policy", "retention")),
+                dry_run=bool(args.get("dry_run", True)),
+            )
+        if name == "memory_stats":
+            return self.core.stats()
+        if name == "memory_audit":
+            return self.core.audit(float(args.get("since_ts", 0.0)))
+        raise ValueError(f"unknown tool: {name}")
+
+
+def _reply(msg_id, result=None, error=None) -> dict:
+    out = {"jsonrpc": "2.0", "id": msg_id}
+    if error is not None:
+        out["error"] = error
+    else:
+        out["result"] = result
+    return out
+
+
+def main() -> int:
+    server = Server()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            sys.stderr.write("invalid json line\n")
+            continue
+        method = msg.get("method")
+        msg_id = msg.get("id")
+        if method is None:
+            continue
+        # 通知（无 id）不需要响应
+        if method in ("notifications/initialized", "initialized"):
+            continue
+        if method == "initialize":
+            res = {"protocolVersion": PROTOCOL_VERSION,
+                   "capabilities": {"tools": {"listChanged": False}},
+                   "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}}
+        elif method == "ping":
+            res = {}
+        elif method == "tools/list":
+            res = {"tools": TOOLS}
+        elif method == "tools/call":
+            params = msg.get("params") or {}
+            name = str(params.get("name") or "")
+            try:
+                value = server.handle(name, params.get("arguments") or {})
+                res = {"content": [{"type": "text",
+                                    "text": json.dumps(value, ensure_ascii=False, default=str)}],
+                       "isError": False}
+            except (OuroError, KeyError, TypeError, ValueError) as ex:
+                res = {"content": [{"type": "text", "text": f"{type(ex).__name__}: {ex}"}],
+                       "isError": True}
+        else:
+            if msg_id is None:
+                continue
+            sys.stdout.write(json.dumps(_reply(msg_id, error={
+                "code": -32601, "message": f"method not found: {method}"})) + "\n")
+            sys.stdout.flush()
+            continue
+        if msg_id is not None:
+            sys.stdout.write(json.dumps(_reply(msg_id, res), ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
