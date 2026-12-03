@@ -49,7 +49,12 @@ MiMo Desktop 接入（`~/.config/mimocode/mimocode.jsonc`，新会话生效）�
 }
 ```
 
-工具：`memory_write` / `memory_query` / `memory_forget` / `memory_stats` / `memory_audit`。
+工具：`memory_write` / `memory_query` / `memory_recall` / `memory_forget` / `memory_stats` / `memory_audit`。
+
+## legacy core记忆对齐
+
+四套类型轴（13 NodeType / 5 MemoryType / 4 Network / 8 MemoryTier）与 16 种召回模式已落在 `src/ouroboros_mem/taxonomy.py`、`src/ouroboros_mem/recall/`；
+逐项状态、论文锚/0 卡清单与 A/B 数据见 [legacy-core notes](legacy-core notes)。
 
 ## 测试
 

@@ -157,6 +157,53 @@ def run_memory_probes() -> dict:
             "probes": probes, "all_pass": passed == len(probes)}
 
 
+def run_recall_ab(core, cases: list[dict], modes: list[str] | None = None,
+                  *, k: int = 3) -> dict:
+    """A/B：同一批 case 上旧 query 与各 recall mode 的 top1/latency。
+
+    **只产出裁决数据，不修改默认路径**（Task 24 由人/上游裁决）。
+    """
+    import statistics
+    import time
+
+    modes = modes or ["by_query", "global"]
+    base_ms, per_mode = [], {}
+    base_top1 = 0
+    for case in cases:
+        t0 = time.perf_counter()
+        hits = core.query(str(case["q"]), k=k, track=False, review_budget=0)
+        base_ms.append((time.perf_counter() - t0) * 1000.0)
+        if hits and hits[0]["item"]["id"] == case["expected"]:
+            base_top1 += 1
+    for mode in modes:
+        top1 = 0
+        lat = []
+        for case in cases:
+            t0 = time.perf_counter()
+            try:
+                res = core.recall(str(case["q"]), k=k, mode=mode)
+                hits = res.hits
+            except Exception:
+                hits = []
+            lat.append((time.perf_counter() - t0) * 1000.0)
+            if hits and hits[0]["item"]["id"] == case["expected"]:
+                top1 += 1
+        n = max(1, len(cases))
+        per_mode[mode] = {
+            "top1": round(top1 / n, 4),
+            "baseline_top1": round(base_top1 / n, 4),
+            "delta": round((top1 - base_top1) / n, 4),
+            "latency_ms": round(statistics.median(lat), 3),
+            "baseline_latency_ms": round(statistics.median(base_ms), 3),
+        }
+    best = max((v["delta"] for v in per_mode.values()), default=0.0)
+    return {
+        "n": len(cases), "modes": per_mode, "default_mode": "query",
+        "decision": "consider-switch" if best > 0.05 else "keep-default",
+        "changed_default": False,
+    }
+
+
 def run_memory_benchmark() -> dict:
     """P3-4：可复现基准套件（基线对照 + 判据先写死）。
 

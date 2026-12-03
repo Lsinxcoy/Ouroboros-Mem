@@ -1,0 +1,71 @@
+"""因果链召回：只沿 causal relation 的 refs 扩展。"""
+from __future__ import annotations
+
+from ..fts import ensure_fts, fts_search
+from .contracts import RecallResult
+from .global_recall import GlobalRecall
+from .registry import register
+from .views import make_hit
+
+CAUSAL_RELATIONS = frozenset({
+    "causes", "caused_by", "causal", "leads_to", "because", "prevents",
+})
+
+
+@register
+class CausalRecall:
+    name = "causal"
+
+    def run(self, core, req) -> RecallResult:
+        now = req.as_of if req.as_of is not None else core._clock()
+        deep = int(req.extras.get("deep", 3) or 3)
+        has_fts = ensure_fts(core._store)
+        wide = max(int(req.k) * 3, 24)
+        bigram = core.query(req.q, k=wide, filters=req.filters,
+                            track=False, review_budget=0) \
+            if str(req.q or "").strip() else []
+        lexical = fts_search(core._store, req.q, k=wide) if has_fts else []
+        seeds = []
+        seen = set()
+        for h in bigram + lexical:
+            if h["item"]["id"] not in seen:
+                seen.add(h["item"]["id"])
+                seeds.append(h)
+        if not seeds:
+            seeds = GlobalRecall().run(core, req).hits
+        by_id = {h["item"]["id"]: h for h in seeds}
+        frontier = list(by_id)
+        edges = 0
+        for depth in range(1, max(1, deep) + 1):
+            nxt = []
+            for sid in frontier:
+                for from_id, to_id, relation, weight in core._store.refs_of(
+                        sid, now=now):
+                    if str(relation) not in CAUSAL_RELATIONS:
+                        continue
+                    edges += 1
+                    nid = to_id if from_id == sid else from_id
+                    if nid in by_id or nid in nxt:
+                        continue
+                    item = core._store.get(nid)
+                    if not item:
+                        continue
+                    h = make_hit(core, item, now=now,
+                                 relevance=0.3 / float(depth),
+                                 extra={"indirect": True, "hops": depth,
+                                        "via": sid, "relation": relation,
+                                        "edge_weight": float(weight)})
+                    h["breakdown"]["indirect"] = True
+                    h["score"] = round(h["score"] * (0.7 ** depth), 6)
+                    by_id[nid] = h
+                    nxt.append(nid)
+            frontier = nxt
+            if not frontier:
+                break
+        hits = list(by_id.values())
+        hits.sort(key=lambda h: (-h["score"], h["item"]["id"]))
+        hits = hits[:int(req.k)]
+        return RecallResult(hits=hits, meta={
+            "mode": "causal", "has_fts": has_fts, "causal_edges": edges,
+            "seed_count": len(seeds),
+        })

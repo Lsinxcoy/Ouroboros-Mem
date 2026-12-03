@@ -1084,6 +1084,67 @@ class MemoryCore:
         """巩固产出的 chunk 行（只读）。给 `core_evolution.profile` 的召回口径用。"""
         return self._store.all_chunks()
 
+    def update_working_state(self, session: str, *, goal: str | None = None,
+                             step: int | None = None, state: dict | None = None) -> dict:
+        from .working_state import update
+        return update(self, session, goal=goal, step=step, state=state)
+
+    def get_working_state(self, session: str) -> dict | None:
+        from .working_state import get
+        return get(self, session)
+
+    def recall(self, q: str = "", k: int = 8, *, mode: str | None = None,
+               **kwargs):
+        """统一召回入口：按 mode 选择策略，异常一律回退旧 ``query``。"""
+        from .recall import (RecallRequest, RecallResult, canonical_mode,
+                             get_strategy)
+        requested = mode or ("by_query" if str(q or "").strip() else "global")
+        canonical = canonical_mode(requested)
+        extras = dict(kwargs)
+        req = RecallRequest(
+            q=str(q or ""), k=int(k), mode=canonical,
+            filters=extras.pop("filters", None),
+            as_of=extras.pop("as_of", None),
+            safe=bool(extras.pop("safe", True)),
+            levels=extras.pop("levels", None),
+            unit=str(extras.pop("unit", "item")),
+            track=bool(extras.pop("track", False)),
+            goal=extras.pop("goal", None),
+            session=extras.pop("session", None),
+            working_state=extras.pop("working_state", None),
+            budget=int(extras.pop("budget", 32)),
+            extras=extras,
+        )
+        try:
+            strategy = get_strategy(canonical)
+            res = strategy.run(self, req)
+            if not isinstance(res, RecallResult):
+                res = RecallResult(hits=list(res or []))
+            res.meta.setdefault("mode", canonical)
+            return res
+        except Exception as exc:  # noqa: BLE001 — fail-open 是契约
+            allowed = {"filters", "levels", "review_budget", "track", "as_of",
+                       "include_invalid", "expand", "reserve_slots", "safe",
+                       "scope", "unit", "fusion", "negative_only",
+                       "relevance_mode", "auto_plan", "max_tokens", "rerank",
+                       "share", "return_meta", "trace", "trace_meta",
+                       "diversity", "diversity_top_n"}
+            qkw = {key: val for key, val in extras.items() if key in allowed}
+            if req.filters is not None:
+                qkw["filters"] = req.filters
+            if req.levels is not None:
+                qkw["levels"] = req.levels
+            if req.as_of is not None:
+                qkw["as_of"] = req.as_of
+            qkw["safe"] = req.safe
+            qkw["unit"] = req.unit
+            hits = self.query(req.q, req.k, **qkw)
+            return RecallResult(
+                hits=hits,
+                meta={"mode": canonical, "degraded": True,
+                      "error": type(exc).__name__, "detail": str(exc)[:120]},
+            )
+
     def query(self, q: str, k: int = 8, filters: dict | None = None,
               levels: tuple[str, ...] | None = None,
               review_budget: int = 3, track: bool = True,

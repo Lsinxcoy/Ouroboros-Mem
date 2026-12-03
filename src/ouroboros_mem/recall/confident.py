@@ -1,0 +1,45 @@
+"""四级置信度标签：0.9/0.7/0.4，低于 0.4 标 abstain。"""
+from __future__ import annotations
+
+from ..retrieval import effective_importance
+from .contracts import RecallResult
+from .global_recall import GlobalRecall
+from .registry import register
+
+THRESHOLDS = (0.9, 0.7, 0.4)
+
+
+def label_for(conf: float) -> str:
+    if conf >= THRESHOLDS[0]:
+        return "high"
+    if conf >= THRESHOLDS[1]:
+        return "medium"
+    if conf >= THRESHOLDS[2]:
+        return "low"
+    return "abstain"
+
+
+@register
+class ConfidentRecall:
+    name = "confident"
+
+    def run(self, core, req) -> RecallResult:
+        from .by_query import ByQuery
+        res = ByQuery().run(core, req) if str(req.q or "").strip() \
+            else GlobalRecall().run(core, req)
+        out = []
+        counts = {"high": 0, "medium": 0, "low": 0, "abstain": 0}
+        for h in res.hits:
+            conf = float(effective_importance(h["item"]))
+            h = dict(h)
+            h["breakdown"] = dict(h.get("breakdown") or {})
+            h["breakdown"]["confidence"] = round(conf, 4)
+            h["breakdown"]["confidence_level"] = label_for(conf)
+            counts[h["breakdown"]["confidence_level"]] += 1
+            out.append(h)
+        out = out[:int(req.k)]
+        return RecallResult(hits=out, meta={
+            "mode": "confident", "levels": counts,
+            "thresholds": list(THRESHOLDS),
+            "routes": res.meta.get("routes"),
+        })

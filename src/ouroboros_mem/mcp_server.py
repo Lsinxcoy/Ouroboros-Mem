@@ -67,6 +67,10 @@ TOOLS = [
                 "scope": {"type": "string", "default": "default"},
                 "support": {"type": "integer", "minimum": 1},
                 "polarity": {"type": "integer", "enum": [-1, 0, 1]},
+                "node_type": {"type": "string"},
+                "memory_type": {"type": "string"},
+                "network": {"type": "string"},
+                "memory_tier": {"type": "string"},
             },
         },
     },
@@ -92,6 +96,25 @@ TOOLS = [
                 "fusion": {"type": "string", "enum": ["rrf"]},
                 "negative_only": {"type": "boolean", "default": False},
                 "diversity": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "memory_recall",
+        "description": "统一召回入口：16 种 mode（global/by_query/.../four_network），异常自动回退旧 query。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "q": {"type": "string", "default": ""},
+                "k": {"type": "integer", "minimum": 1, "maximum": 50, "default": 8},
+                "mode": {"type": "string", "default": ""},
+                "filters": {"type": "object"},
+                "session": {"type": "string"},
+                "goal": {"type": "string"},
+                "budget": {"type": "integer", "minimum": 1, "maximum": 256, "default": 32},
+                "safe": {"type": "boolean", "default": True},
+                "unit": {"type": "string", "enum": ["item", "segment", "raw", "chunk"],
+                         "default": "item"},
             },
         },
     },
@@ -273,7 +296,24 @@ class Server:
                 scope=args.get("scope"),
                 support=args.get("support"),
                 polarity=args.get("polarity"),
+                node_type=args.get("node_type"),
+                memory_type=args.get("memory_type"),
+                network=args.get("network"),
+                memory_tier=args.get("memory_tier"),
             )
+        if name == "memory_recall":
+            res = self.core.recall(
+                q=str(args.get("q") or ""),
+                k=int(args.get("k", 8)),
+                mode=(str(args["mode"]) if args.get("mode") else None),
+                filters=args.get("filters"),
+                session=args.get("session"),
+                goal=args.get("goal"),
+                budget=int(args.get("budget", 32)),
+                safe=bool(args.get("safe", True)),
+                unit=str(args.get("unit", "item")),
+            )
+            return {"hits": res.hits, "meta": res.meta, "text": res.text}
         if name == "memory_query":
             return self.core.query(
                 q=str(args["q"]),
