@@ -1,0 +1,69 @@
+"""Minimal host lifecycle adapter for MemoryCore (P1-3).
+
+The mother-node's strongest operational lesson was that a memory core is only
+used when it is wired into the host's turn lifecycle. This adapter does not
+belong to the storage core: it is a thin, dependency-free convenience layer
+that a host can call at prefetch / turn end / session end.
+"""
+from __future__ import annotations
+
+
+class MemoryProvider:
+    def __init__(self, core, *, k: int = 5, session_id: str | None = None,
+                 source_type: str = "interaction", trust: float = 0.9) -> None:
+        self.core = core
+        self.k = int(k)
+        self.session_id = session_id
+        self.source_type = str(source_type)
+        self.trust = float(trust)
+
+    def _source(self, override: dict | None = None) -> dict:
+        base = {"type": self.source_type, "trust": self.trust,
+                "session": self.session_id,
+                "tool": "memory_provider"}
+        if override:
+            base.update(override)
+        return base
+
+    def prefetch(self, query: str, k: int | None = None, **kwargs) -> list[dict]:
+        """Return context candidates for the next turn. Empty query => []."""
+        q = str(query or "").strip()
+        if not q:
+            return []
+        kwargs.setdefault("safe", True)
+        kwargs.setdefault("track", True)
+        kwargs.setdefault("review_budget", 0)
+        return self.core.query(q, k=int(k or self.k), **kwargs)
+
+    def sync_turn(self, user_text: str | None = None,
+                  assistant_text: str | None = None, *,
+                  source: dict | None = None) -> dict:
+        """Persist the visible parts of one turn; core dedupe handles repeats."""
+        src = self._source(source)
+        written, merged = [], []
+        for text in (user_text, assistant_text):
+            text = str(text or "").strip()
+            if not text:
+                continue
+            res = self.core.write("episodic", text, src)
+            (merged if res.get("status") == "merged" else written).append(res.get("id"))
+        return {"written": written, "merged": merged,
+                "count": len(written) + len(merged)}
+
+    def on_session_end(self, *, consolidate: bool = True,
+                       episode_id: str | None = None) -> dict:
+        """Run end-of-session consolidation; a failure is logged, not raised."""
+        if not consolidate:
+            return {"ok": True, "consolidate": None}
+        try:
+            res = self.core.consolidate(episode_id or self.session_id or "default")
+            return {"ok": True, "consolidate": res}
+        except Exception as ex:
+            try:
+                self.core.record_effect("provider.session_end", None,
+                                        execution_mode="lifecycle",
+                                        effect_status="exception",
+                                        detail={"error": f"{type(ex).__name__}: {ex}"})
+            except Exception:
+                pass
+            return {"ok": False, "error": f"{type(ex).__name__}: {ex}"}

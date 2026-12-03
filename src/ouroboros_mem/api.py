@@ -12,8 +12,12 @@ from functools import wraps
 SUPERSEDE_FACTOR = 0.5  # P8: E-17
 
 from .consolidate import is_key, summarize, window_chunks
+from .diversity import dpp_order
+from .effects import EffectLedger
+from .expansion import expand_terms
 from .hash import content_hash, normalize
 from .procedure_executor import collect_procedure_probes
+from .provenance import ProvenanceLedger
 from .queue import ImportanceQueue
 from .retrieval import score_items, violation_of, rrf_fuse, unit_rows
 from .store import HEBBIAN_ETA, HEBBIAN_LAMBDA, EDGE_W_CAP
@@ -62,6 +66,9 @@ from .errors import InvalidPayload, OuroError, Unauthorized, UnknownKind
 # beyond **candidate selection**」⇒ 选候选与报泛化必须用不同的块，否则 val 评价会
 # 变成 heldout 的预演。
 SPLITS = ("dev", "val", "heldout")
+
+# P1-2: 失败组件只允许这六类；缺证据时只能写 UNKNOWN，不能猜。
+FAILURE_COMPONENTS = frozenset({"E", "W", "RHO", "C", "ENV", "UNKNOWN"})
 
 # 自动划分比例。**三个比例全部无论文依据（反推，见 P8 E-13/E-14）**。
 AUTO_HOLDOUT_RATIO = 0.2  # P8: E-13
@@ -132,6 +139,10 @@ class MemoryCore:
         self._pending_importance: dict[str, float] = {}
         self._pending_parents: dict[str, list[str]] = {}
         self._reflecting = False
+        # P0-4/P0-5/P1-1：可观测性与审计账本。默认零行为变化。
+        self._provenance = ProvenanceLedger(self._store)
+        self._effects = EffectLedger(self._store, clock=self._clock)
+        self._route_stats: dict = {"calls": 0, "channels": {}, "last": None}
 
     # ---------------------------------------------------------------- 槽位
     def _slot(self, key: str, default):
@@ -151,16 +162,35 @@ class MemoryCore:
         """
         return sorted(set(self._config) - self._slots_read)
 
+    def _chain(self, memory_id: str, op: str, *, content_hash: str | None,
+               actor: str | None = None, detail: dict | None = None) -> None:
+        """P0-4：链只在开关开启时写；关闭时零行为变化。"""
+        if not bool(self._slot("provenance_chain", False)):
+            return
+        self._provenance.append(memory_id, op, ts=self._clock(),
+                                content_hash=content_hash, actor=actor,
+                                detail=detail)
+
     # ---------------------------------------------------------------- trace
     def record_trace(self, trace: dict) -> dict:
         """P3-4：写入生产轨迹；同一 trace_id 再次写入用于回填 outcome/gold。"""
         now = float(trace.get("ts") or self._clock())
         tid = str(trace.get("trace_id") or f"TR-{int(now)}-{uuid.uuid4().hex[:8]}")
+        steps = trace.get("steps")
+        if steps is not None and not isinstance(steps, list):
+            raise InvalidPayload("steps must be a list of dicts")
+        if steps is not None and any(not isinstance(s, dict) for s in steps):
+            raise InvalidPayload("each step must be a dict")
+        failure = trace.get("failure_component")
+        if failure is not None and str(failure) not in FAILURE_COMPONENTS:
+            raise InvalidPayload(f"unknown failure_component: {failure}")
         rec = dict(trace)
         rec.update({"trace_id": tid, "ts": now,
                     "split": str(trace.get("split") or "dev"),
                     "generation": int(trace.get("generation") or 0),
-                    "source": trace.get("source") or "host"})
+                    "source": trace.get("source") or "host",
+                    "steps": steps,
+                    "failure_component": None if failure is None else str(failure)})
         self._store.record_trace(rec)
         self._store.log(now, "trace", tid,
                         {"query": str(rec.get("query") or "")[:80],
@@ -282,6 +312,9 @@ class MemoryCore:
                 # 污点只置位不清除：同内容被污染来源重写，原条目也变脏
                 self._store.set_tainted(dup["id"])
             self._store.log(now, "write", dup["id"], {"status": "merged"})
+            self._chain(dup["id"], "merge", content_hash=digest,
+                        actor=source.get("tool") or source.get("type"),
+                        detail={"status": "merged"})
             return {"id": dup["id"], "status": "merged", "audit_id": dup["id"],
                     "importance": dup["importance"], "split": dup.get("split"),
                     "authority": merged, "tainted": int(dup.get("tainted") or 0) or tainted}
@@ -398,6 +431,9 @@ class MemoryCore:
             "superseded": supersede_ids, "slot": slot_val,
             "scope": scope_val,
         })
+        self._chain(item_id, "write", content_hash=digest,
+                    actor=source.get("tool") or source.get("type"),
+                    detail={"status": status, "split": split, "slot": slot_val})
         self._maybe_reflect(st, item_id, imp, kind)
         self._emit("memory.write", {"id": item_id, "kind": kind, "status": status})
         return {"id": item_id, "status": status, "audit_id": item_id,
@@ -512,6 +548,9 @@ class MemoryCore:
         self._store.add_ref(target_id, source_id, "fused_from")
         self._store.add_ref(source_id, target_id, "fused_into")
         self._store.log(now, "fuse", target_id, {"source": source_id, "slot": slot})
+        self._chain(target_id, "fuse", content_hash=content_hash(content),
+                    actor="memory.fuse",
+                    detail={"absorbed": source_id, "slot": slot})
         return {"fused": True, "id": target_id, "absorbed": source_id,
                 "content": content, "version": int(target.get("version") or 0) + 1}
 
@@ -813,6 +852,26 @@ class MemoryCore:
         out["environment"] = env
         out["records"] = len(collected.get("records") or [])
         out["probes"] = collected.get("probes") or {}
+        # P0-5：验证结果进效果账本；环境不足记 exception、effect=None（未测能力）。
+        try:
+            if out.get("reason") == "environment_insufficient":
+                self.record_effect("procedure.verify", None,
+                                   pair_id=proc.get("id"),
+                                   execution_mode="executor",
+                                   effect_status="exception",
+                                   outcome=0,
+                                   detail={"procedure": name,
+                                           "reason": out.get("reason")})
+            else:
+                self.record_effect("procedure.verify",
+                                   1.0 if out.get("verified") else 0.0,
+                                   pair_id=proc.get("id"),
+                                   execution_mode="executor",
+                                   outcome=1 if out.get("verified") else 0,
+                                   detail={"procedure": name,
+                                           "status": out.get("status")})
+        except Exception:
+            pass
         return out
 
     def get_procedure(self, name: str, *, scope: str | None = None) -> dict | None:
@@ -1025,7 +1084,9 @@ class MemoryCore:
               share: bool = False,
               return_meta: bool = False,
               trace: bool = False,
-              trace_meta: dict | None = None):
+              trace_meta: dict | None = None,
+              diversity: bool = False,
+              diversity_top_n: int = 32):
         """`track=False` = **只读查询**：不写 last_access / access_count / 复核队列。
 
         评测必须只读（T27 ⑤）：实测同一 cfg、同一库连跑两次得 1.0 与 0.923 ——
@@ -1211,6 +1272,19 @@ class MemoryCore:
                                  h.get("breakdown", {}).get("conflict") is not None,
                                  int(h.get("breakdown", {}).get("hop", 0)),
                                  -h.get("score", 0.0), h["item"]["id"]))
+        if diversity and len(hits) >= 3:
+            # P0-3：按约束/冲突/hop 分组，组内 DPP 重排；组间顺序不变。
+            groups: dict[tuple, list[dict]] = {}
+            for h in hits:
+                b = h.get("breakdown", {})
+                key = (b.get("violation") is not None,
+                       b.get("conflict") is not None,
+                       int(b.get("hop", 0)))
+                groups.setdefault(key, []).append(h)
+            ordered = []
+            for key in sorted(groups):
+                ordered.extend(dpp_order(groups[key], top_n=diversity_top_n))
+            hits = ordered
         out = self._assemble(hits, k, reserve_slots)
         for h in out:
             if h["item"].get("kind") == "chunk":
@@ -1314,10 +1388,73 @@ class MemoryCore:
         out.sort(key=lambda h: (-h["score"], h["item"]["id"]))
         return out[:k]
 
-    def query_hybrid(self, q: str, k: int = 8, **kwargs) -> list[dict]:
-        """P1-1：三路并行 + RRF（bigram / BM25 / 结构化 exact）。"""
+    def _record_routes(self, channels: list[str], rankings: list[list[str]],
+                       selected_ids: set[str]) -> dict:
+        """P0-1：记录每路候选/入选/独占/top1，先量再改权重。"""
+        selected = {str(x) for x in selected_ids}
+        all_sets = {name: {str(x) for x in ranking}
+                    for name, ranking in zip(channels, rankings)}
+        meta: dict = {}
+        for name, ranking in zip(channels, rankings):
+            ids = [str(x) for x in ranking]
+            mine = selected & all_sets[name]
+            others = set().union(*(all_sets[o] for o in channels if o != name)) \
+                if len(channels) > 1 else set()
+            meta[name] = {
+                "candidates": len(ids),
+                "selected": len(mine),
+                "unique": len(mine - others),
+                "top1_in_final": bool(ids and ids[0] in selected),
+            }
+            acc = self._route_stats["channels"].setdefault(
+                name, {"calls": 0, "candidates": 0, "selected": 0,
+                       "unique": 0, "top1_in_final": 0})
+            acc["calls"] += 1
+            acc["candidates"] += meta[name]["candidates"]
+            acc["selected"] += meta[name]["selected"]
+            acc["unique"] += meta[name]["unique"]
+            acc["top1_in_final"] += 1 if meta[name]["top1_in_final"] else 0
+        self._route_stats["calls"] += 1
+        self._route_stats["last"] = meta
+        return meta
+
+    @staticmethod
+    def _fresh_quota(hits: list[dict], k: int, quota: int) -> list[dict]:
+        """P1-1：保证 top-k 里至少有 quota 条最新条目；默认 quota=0 不启用。"""
+        if quota <= 0 or k <= 0 or len(hits) <= k:
+            return hits[:k]
+        q = min(int(quota), int(k))
+        head = list(hits[:k])
+        newest = sorted(hits, key=lambda h: (float((h.get("item") or {}).get("created_at") or 0.0),
+                                             str((h.get("item") or {}).get("id") or "")),
+                        reverse=True)[:q]
+        must = {str((h.get("item") or {}).get("id")) for h in newest}
+        for cand in newest:
+            cid = str((cand.get("item") or {}).get("id"))
+            if any(str((h.get("item") or {}).get("id")) == cid for h in head):
+                continue
+            for idx in range(len(head) - 1, -1, -1):
+                hid = str((head[idx].get("item") or {}).get("id"))
+                if hid not in must:
+                    head[idx] = cand
+                    break
+        for h in head:
+            if str((h.get("item") or {}).get("id")) in must:
+                h.setdefault("breakdown", {})["fresh_quota"] = True
+        return head
+
+    def query_hybrid(self, q: str, k: int = 8, *, return_meta: bool = False,
+                     fresh_quota: int | None = None,
+                     route_weights: list[float] | dict | None = None,
+                     **kwargs) -> list[dict] | dict:
+        """P1-1：三路并行 + RRF（bigram / BM25 / 结构化 exact）。
+
+        P0-1：`return_meta=True` 时返回每路赢家；默认仍返回 list（向后兼容）。
+        P1-1：`fresh_quota` / `route_weights` 默认读配置且默认关闭/等权。
+        """
         args = dict(kwargs)
         args.pop("relevance_mode", None)
+        args.pop("return_meta", None)
         args.setdefault("track", False)
         args.setdefault("review_budget", 0)
         n = max(k, 32)
@@ -1336,10 +1473,19 @@ class MemoryCore:
                 scored.append((hit, str(r["id"])))
         scored.sort(key=lambda x: (-x[0], x[1]))
         structured_ids = [iid for _h, iid in scored]
+        channels = ["bigram", "bm25", "structured"]
         rankings = [[h["item"]["id"] for h in lexical],
                     [h["item"]["id"] for h in bm25],
                     structured_ids]
-        fused = rrf_fuse(rankings)
+        rw = route_weights if route_weights is not None else \
+            self._slot("hybrid_route_weights", None)
+        if isinstance(rw, dict):
+            weights = [float(rw.get(name, 1.0)) for name in channels]
+        elif rw is not None:
+            weights = [float(x) for x in rw]
+        else:
+            weights = None
+        fused = rrf_fuse(rankings, weights=weights)
         by_id = {}
         for hits in (lexical, bm25):
             for h in hits:
@@ -1364,10 +1510,60 @@ class MemoryCore:
             h["score"] = round(score, 6)
             h["breakdown"] = dict(h.get("breakdown") or {})
             h["breakdown"]["fusion"] = "rrf"
-            h["breakdown"]["channels"] = ["bigram", "bm25", "structured"]
+            h["breakdown"]["channels"] = list(channels)
             out.append(h)
         out.sort(key=lambda h: (-h["score"], h["item"]["id"]))
+        fq = self._slot("hybrid_fresh_quota", 0) if fresh_quota is None else fresh_quota
+        out = self._fresh_quota(out, k, int(fq or 0))
+        meta = self._record_routes(channels, rankings,
+                                   {h["item"]["id"] for h in out[:k]})
+        if return_meta:
+            return {"hits": out[:k], "route_meta": meta}
         return out[:k]
+
+    def query_expanded(self, q: str, k: int = 8, *, expansion_limit: int = 3,
+                       max_df_ratio: float = 0.05, **kwargs) -> list[dict]:
+        """P0-2：首轮结果原样保留，只追加扩展词召回到的新 id。
+
+        这是 recall-side 扩展，不重排首轮；扩展异常时 fail-open 返回首轮。
+        """
+        args = dict(kwargs)
+        args.pop("track", None)
+        args.pop("return_meta", None)
+        base = self.query(q, k=max(k, 32), track=False, **args)
+        if not base:
+            return []
+        try:
+            from .bm25 import CorpusStats
+            now = self._clock()
+            rows = self._store.all_items(include_metric=False, exclude_archived=True,
+                                          as_of=now)
+            rows += self._store.all_chunks(as_of=now)
+            stats = CorpusStats([str(r.get("content") or "") for r in rows])
+            seeds = [str((h.get("item") or {}).get("content") or "") for h in base[:2]]
+            terms = expand_terms(q, seeds, stats, limit=expansion_limit,
+                                 max_df_ratio=max_df_ratio)
+            seen = {str((h.get("item") or {}).get("id")) for h in base}
+            extra: list[dict] = []
+            for term in terms:
+                for h in self.query(term, k=max(k, 32), track=False, **args):
+                    iid = str((h.get("item") or {}).get("id"))
+                    if iid in seen:
+                        continue
+                    seen.add(iid)
+                    clone = dict(h)
+                    clone["breakdown"] = dict(h.get("breakdown") or {})
+                    clone["breakdown"]["expansion"] = True
+                    clone["breakdown"]["expansion_term"] = term
+                    extra.append(clone)
+            return (base + extra)[:k]
+        except Exception:
+            return base[:k]
+
+    def query_diverse(self, q: str, k: int = 8, **kwargs) -> list[dict]:
+        kwargs["diversity"] = True
+        return self.query(q, k=k, **kwargs)
+
 
     def query_zones(self, q: str, k: int = 8, **kwargs) -> dict:
         """P1-4：三区返回 —— hits / negative_evidence / vetoed（negative 不作答案）。"""
@@ -1577,6 +1773,11 @@ class MemoryCore:
         self._store.log(now, "invalidate", item_id,
                         {"by": by or "unknown", "reason": reason or "explicit",
                          "cascade": hit[1:], "depth": max_depth})
+        for iid in hit:
+            item = self._store.get(iid) or {}
+            self._chain(iid, "invalidate", content_hash=item.get("hash"),
+                        actor=by or "unknown",
+                        detail={"reason": reason or "explicit"})
         return {"invalidated": hit, "at": now, "cascaded": len(hit) - (1 if hit else 0)}
 
     def series(self, metric: str, from_tick: int = 0, to_tick: int | None = None) -> list[dict]:
@@ -1660,6 +1861,9 @@ class MemoryCore:
                     "reason": "tombstone-only"}
         if item.get("tier") != "archived":
             return {"purged": False, "reason": "not-archived", "id": item_id}
+        self._chain(item_id, "purge", content_hash=item.get("hash"),
+                    actor="memory.purge",
+                    detail={"reason": reason or "hard-purge"})
         self._store.purge(item_id, ts=now, reason=reason or "hard-purge")
         return {"purged": True, "tombstoned": True, "id": item_id}
 
@@ -2073,6 +2277,49 @@ class MemoryCore:
 
     def audit(self, since_ts: float = 0.0) -> list[dict]:
         return self._store.audit_since(since_ts)
+
+    # ------------------------------------------------- P0-1/P0-4/P0-5 观测
+    def route_stats(self) -> dict:
+        """累计的每路召回赢家统计（P0-1）。默认只读，不改变排序。"""
+        channels = {name: dict(v) for name, v in self._route_stats["channels"].items()}
+        last = self._route_stats.get("last")
+        return {"calls": int(self._route_stats["calls"]),
+                "channels": channels,
+                "last": None if last is None else {k: (dict(v) if isinstance(v, dict) else v)
+                                                   for k, v in last.items()}}
+
+    def last_route_meta(self) -> dict | None:
+        last = self._route_stats.get("last")
+        return None if last is None else {k: (dict(v) if isinstance(v, dict) else v)
+                                          for k, v in last.items()}
+
+    def record_effect(self, name: str, effect: float | None = None, *,
+                      pair_id: str | None = None, execution_mode: str = "regular",
+                      effect_status: str | None = None, outcome: float | None = None,
+                      detail: dict | None = None) -> dict:
+        """P0-5：写一条机制效果；`effect=None` 表示未测，不用 0 填补。"""
+        try:
+            return self._effects.record(
+                name, effect, pair_id=pair_id, execution_mode=execution_mode,
+                effect_status=effect_status, outcome=outcome, detail=detail)
+        except ValueError as ex:
+            raise InvalidPayload(str(ex))
+
+    def effects(self, *, name: str | None = None, pair_id: str | None = None,
+                limit: int = 1000) -> list[dict]:
+        return self._effects.entries(name=name, pair_id=pair_id, limit=limit)
+
+    def effect_summary(self, *, name: str | None = None) -> list[dict]:
+        return self._effects.summary(name=name)
+
+    # ------------------------------------------------- P0-4 来源链
+    def provenance_chain(self, *, memory_id: str | None = None,
+                         limit: int = 1000) -> list[dict]:
+        return self._provenance.entries(memory_id=memory_id, limit=limit)
+
+    def verify_provenance(self, *, memory_id: str | None = None) -> dict:
+        return self._provenance.verify(memory_id=memory_id)
+
 
     def stats(self) -> dict:
         rows = self._store.all_items()

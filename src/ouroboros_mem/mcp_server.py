@@ -91,6 +91,7 @@ TOOLS = [
                          "default": "item"},
                 "fusion": {"type": "string", "enum": ["rrf"]},
                 "negative_only": {"type": "boolean", "default": False},
+                "diversity": {"type": "boolean", "default": False},
             },
         },
     },
@@ -106,6 +107,96 @@ TOOLS = [
                 "safe": {"type": "boolean", "default": True},
                 "scope": {"type": "string"},
                 "as_of": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "memory_query_expanded",
+        "description": "首轮检索 + 受控词项扩展；只追加新 id，不重排首轮。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["q"],
+            "properties": {
+                "q": {"type": "string"},
+                "k": {"type": "integer", "minimum": 1, "maximum": 50, "default": 8},
+                "expansion_limit": {"type": "integer", "minimum": 1, "maximum": 5,
+                                    "default": 3},
+                "max_df_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0,
+                                 "default": 0.05},
+            },
+        },
+    },
+    {
+        "name": "memory_query_hybrid",
+        "description": "三路 RRF 融合检索；可返回各路赢家与新鲜度配额。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["q"],
+            "properties": {
+                "q": {"type": "string"},
+                "k": {"type": "integer", "minimum": 1, "maximum": 50, "default": 8},
+                "fresh_quota": {"type": "integer", "minimum": 0, "maximum": 10,
+                                "default": 0},
+                "return_meta": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "memory_effect_record",
+        "description": "记录一条机制效果；effect 可为 null（未测，不补 0）。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string"},
+                "effect": {"type": ["number", "null"]},
+                "pair_id": {"type": "string"},
+                "execution_mode": {"type": "string", "default": "regular"},
+                "effect_status": {"type": "string",
+                                  "enum": ["recorded", "exception"]},
+                "outcome": {"type": ["number", "null"]},
+                "detail": {"type": "object"},
+            },
+        },
+    },
+    {
+        "name": "memory_effect_list",
+        "description": "按 name/pair_id 读取机制效果账本。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "pair_id": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5000,
+                          "default": 1000},
+            },
+        },
+    },
+    {
+        "name": "memory_effect_summary",
+        "description": "按机制/执行模式聚合效果；未测均值返回 null。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+        },
+    },
+    {
+        "name": "memory_provenance_verify",
+        "description": "校验 SHA-256 来源链；开关关闭时返回空链 valid=true。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"memory_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "memory_provenance_chain",
+        "description": "读取来源链（可按 memory_id 过滤）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memory_id": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5000,
+                          "default": 1000},
             },
         },
     },
@@ -198,6 +289,46 @@ class Server:
                 unit=str(args.get("unit", "item")),
                 fusion=args.get("fusion"),
                 negative_only=bool(args.get("negative_only", False)),
+                diversity=bool(args.get("diversity", False)),
+            )
+        if name == "memory_query_expanded":
+            return self.core.query_expanded(
+                q=str(args["q"]),
+                k=int(args.get("k", 8)),
+                expansion_limit=int(args.get("expansion_limit", 3)),
+                max_df_ratio=float(args.get("max_df_ratio", 0.05)),
+            )
+        if name == "memory_query_hybrid":
+            return self.core.query_hybrid(
+                q=str(args["q"]),
+                k=int(args.get("k", 8)),
+                fresh_quota=int(args.get("fresh_quota", 0)),
+                return_meta=bool(args.get("return_meta", False)),
+            )
+        if name == "memory_effect_record":
+            return self.core.record_effect(
+                str(args["name"]),
+                args.get("effect"),
+                pair_id=args.get("pair_id"),
+                execution_mode=str(args.get("execution_mode", "regular")),
+                effect_status=args.get("effect_status"),
+                outcome=args.get("outcome"),
+                detail=args.get("detail"),
+            )
+        if name == "memory_effect_list":
+            return self.core.effects(
+                name=args.get("name"),
+                pair_id=args.get("pair_id"),
+                limit=int(args.get("limit", 1000)),
+            )
+        if name == "memory_effect_summary":
+            return self.core.effect_summary(name=args.get("name"))
+        if name == "memory_provenance_verify":
+            return self.core.verify_provenance(memory_id=args.get("memory_id"))
+        if name == "memory_provenance_chain":
+            return self.core.provenance_chain(
+                memory_id=args.get("memory_id"),
+                limit=int(args.get("limit", 1000)),
             )
         if name == "memory_query_ex":
             return self.core.query_ex(

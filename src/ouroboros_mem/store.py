@@ -131,6 +131,11 @@ class Store:
         self._conn.execute(
             "UPDATE items SET slot = json_extract(structured,'$.slot') "
             "WHERE slot IS NULL AND structured IS NOT NULL")
+        # P1-2: 老库的 trace 表没有步骤/失败组件列；平滑加列。
+        tcols = {r[1] for r in self._conn.execute("PRAGMA table_info(task_traces)")}
+        for name, decl in (("steps", "TEXT"), ("failure_component", "TEXT")):
+            if name not in tcols:
+                self._conn.execute(f"ALTER TABLE task_traces ADD COLUMN {name} {decl}")
         self._commit()
 
     # ---- 读取 ----
@@ -618,12 +623,15 @@ class Store:
         detail = trace.get("detail")
         if not isinstance(detail, str):
             detail = json.dumps(detail, ensure_ascii=False) if detail is not None else None
+        steps = trace.get("steps")
+        if not isinstance(steps, str):
+            steps = json.dumps(steps, ensure_ascii=False) if steps is not None else None
         self._conn.execute(
             "INSERT OR REPLACE INTO task_traces"
             " (trace_id, ts, session, generation, harness_version, snapshot_id,"
             "  query, retrieved_ids, answer, gold, outcome, tokens, split,"
-            "  relation_type, source, parent_trace, detail)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "  relation_type, source, parent_trace, detail, steps, failure_component)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (str(trace["trace_id"]), float(trace.get("ts") or 0.0),
              trace.get("session"), int(trace.get("generation") or 0),
              trace.get("harness_version"), trace.get("snapshot_id"),
@@ -633,7 +641,8 @@ class Store:
              None if trace.get("outcome") is None else int(trace.get("outcome")),
              None if trace.get("tokens") is None else int(trace.get("tokens")),
              str(trace.get("split") or "dev"), trace.get("relation_type"),
-             trace.get("source"), trace.get("parent_trace"), detail))
+             trace.get("source"), trace.get("parent_trace"), detail, steps,
+             trace.get("failure_component")))
         self._commit()
 
     def traces(self, *, split: str | None = None, generation: int | None = None,
@@ -668,6 +677,10 @@ class Store:
                 d["detail"] = json.loads(d["detail"]) if d.get("detail") else None
             except (json.JSONDecodeError, TypeError):
                 pass
+            try:
+                d["steps"] = json.loads(d["steps"]) if d.get("steps") else []
+            except (json.JSONDecodeError, TypeError):
+                d["steps"] = []
             out.append(d)
         return out
 

@@ -106,12 +106,44 @@ CREATE TABLE IF NOT EXISTS task_traces (
   relation_type   TEXT,
   source          TEXT,
   parent_trace    TEXT,
-  detail          TEXT
+  detail          TEXT,
+  steps           TEXT,
+  failure_component TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_traces_ts ON task_traces(ts);
 CREATE INDEX IF NOT EXISTS ix_traces_split ON task_traces(split);
 CREATE INDEX IF NOT EXISTS ix_traces_gen ON task_traces(generation);
 CREATE INDEX IF NOT EXISTS ix_traces_session ON task_traces(session);
+
+-- P0-4: append-only provenance chain (opt-in via provenance_chain config).
+CREATE TABLE IF NOT EXISTS provenance_chain (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts           REAL NOT NULL,
+  memory_id    TEXT NOT NULL,
+  op           TEXT NOT NULL,
+  actor        TEXT,
+  content_hash TEXT,
+  prev_hash    TEXT NOT NULL,
+  current_hash TEXT NOT NULL,
+  detail       TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_chain_memory ON provenance_chain(memory_id);
+
+-- P0-5: mechanism effect ledger. `effect` is NULL when not measured;
+-- do not fill missing measurements with zero.
+CREATE TABLE IF NOT EXISTS mechanism_effects (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts             REAL NOT NULL,
+  name           TEXT NOT NULL,
+  effect         REAL,
+  pair_id        TEXT,
+  execution_mode TEXT NOT NULL DEFAULT 'regular',
+  effect_status  TEXT,
+  outcome        REAL,
+  detail         TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_effects_name ON mechanism_effects(name, ts);
+CREATE INDEX IF NOT EXISTS ix_effects_pair ON mechanism_effects(pair_id);
 
 
 CREATE TABLE IF NOT EXISTS audit (

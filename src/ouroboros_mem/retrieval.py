@@ -174,16 +174,24 @@ def score_items(query: str, items: list[dict], *, now: float,
 
 
 
-def rrf_fuse(rankings: list[list[str]], *, k: int = 60) -> dict[str, float]:
+def rrf_fuse(rankings: list[list[str]], *, k: int = 60,
+             weights: list[float] | None = None) -> dict[str, float]:
     """Reciprocal Rank Fusion（P1-1，`2606.06473`）。
 
-    按**名次**融合，不把量纲不同的分数相加：score(id) = Σ 1/(k + rank)。
+    按**名次**融合，不把量纲不同的分数相加：score(id) = Σ w_c/(k + rank)。
     `rankings` 是若干条已排序的 id 列表；同 id 在不同通道的名次都计分。
+    `weights=None` 保持旧等权行为；权重只应来自已观测的路由赢家（不是拍的）。
     """
+    if weights is not None:
+        if len(weights) != len(rankings):
+            raise ValueError("rrf weights length must match rankings")
+        ws = [float(w) for w in weights]
+    else:
+        ws = [1.0] * len(rankings)
     out: dict[str, float] = {}
-    for ranking in rankings:
+    for ranking, weight in zip(rankings, ws):
         for rank, iid in enumerate(ranking, start=1):
-            out[str(iid)] = out.get(str(iid), 0.0) + 1.0 / (float(k) + rank)
+            out[str(iid)] = out.get(str(iid), 0.0) + weight / (float(k) + rank)
     return out
 
 

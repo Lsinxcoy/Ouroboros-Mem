@@ -33,17 +33,42 @@ def test_mcp_roundtrip(tmp_path):
             "name": "memory_query", "arguments": {"q": "蓝色", "k": 3}}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
             "name": "memory_stats", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {
+            "name": "memory_query_expanded", "arguments": {"q": "蓝色", "k": 3}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+            "name": "memory_query_hybrid", "arguments": {"q": "蓝色", "k": 3,
+                                                         "return_meta": True}}},
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {
+            "name": "memory_effect_record", "arguments": {
+                "name": "mcp", "effect": None, "effect_status": "exception"}}},
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {
+            "name": "memory_effect_list", "arguments": {"name": "mcp"}}},
+        {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {
+            "name": "memory_provenance_verify", "arguments": {}}},
     ]
     out = _run(reqs, db)
-    assert len(out) == 5, out
+    assert len(out) == 10, out
     by_id = {m["id"]: m for m in out}
     assert by_id[1]["result"]["serverInfo"]["name"] == "ouroboros-mem"
     assert {t["name"] for t in by_id[2]["result"]["tools"]} >= {
         "memory_write", "memory_query", "memory_forget", "memory_stats", "memory_audit",
-        "memory_query_ex", "memory_restore", "memory_purge", "memory_benchmark"}
+        "memory_query_ex", "memory_restore", "memory_purge", "memory_benchmark",
+        "memory_query_expanded", "memory_query_hybrid", "memory_effect_record",
+        "memory_effect_list", "memory_provenance_verify"}
     write = by_id[3]["result"]
     assert write["isError"] is False and "accepted" in write["content"][0]["text"]
     query = json.loads(by_id[4]["result"]["content"][0]["text"])
     assert query[0]["item"]["content"] == "MCP 测试：记住蓝色"
     stats = json.loads(by_id[5]["result"]["content"][0]["text"])
     assert stats["count"] == 1
+    expanded = json.loads(by_id[6]["result"]["content"][0]["text"])
+    assert expanded[0]["item"]["content"] == "MCP 测试：记住蓝色"
+    hybrid = json.loads(by_id[7]["result"]["content"][0]["text"])
+    assert hybrid["hits"][0]["item"]["content"] == "MCP 测试：记住蓝色"
+    assert "route_meta" in hybrid
+    effect = json.loads(by_id[8]["result"]["content"][0]["text"])
+    assert effect["effect"] is None
+    effects = json.loads(by_id[9]["result"]["content"][0]["text"])
+    assert effects[0]["effect_status"] == "exception"
+    prov = json.loads(by_id[10]["result"]["content"][0]["text"])
+    assert prov["valid"] is True and prov["checked"] == 0
