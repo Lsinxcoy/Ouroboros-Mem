@@ -5,6 +5,7 @@ import math
 import os
 import time
 import uuid
+from functools import wraps
 
 # 被取代的正面陈述在检索里降权到这个倍数。**拍的数**（E-17 ❌）：
 # 依据只给了方向（`2603.14517` supersede、`2601.02553` 反纯累加），没给幅度。
@@ -13,13 +14,14 @@ SUPERSEDE_FACTOR = 0.5  # P8: E-17
 from .consolidate import is_key, summarize, window_chunks
 from .hash import content_hash, normalize
 from .queue import ImportanceQueue
-from .retrieval import score_items, violation_of
+from .retrieval import score_items, violation_of, rrf_fuse, unit_rows
 from .store import HEBBIAN_ETA, HEBBIAN_LAMBDA, EDGE_W_CAP
 from .guards import safe_context, write_guard
 from .rules import (
     AUTHORITY_BY_RANK, AUTHORITY_RANK, KIND_DECAY, VALID_KINDS, authority_of, conflict_with,
-    decay_rate, depth_of, forgetting_score, importance_rule, polarity, superseded_by,
-    retention, should_archive,
+    decay_rate, depth_of, forgetting_score, importance_rule, polarity as polarity_of,
+    superseded_by, retention, retention_for, should_archive, slot_conflicts, slot_of,
+    value_of, intent_of, plan_of, numbers_of, half_life_hours,
 )
 from .store import Store
 
@@ -81,6 +83,18 @@ def _auto_split(group: str, *, ratio_val: float = AUTO_VAL_RATIO,
     return "dev"
 
 
+def _transactional(fn):
+    """把一次 MemoryCore 写操作包成一个 SQLite 事务（P0-1）。
+
+    `with` 内的 return 也会触发 `__exit__`，因此无需缩进整个方法体。
+    """
+    @wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._store.transaction():
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
 class MemoryCore:
     def __init__(self, db_path: str, *, clock=None, event_sink=None,
                  trust_threshold: float = 0.5, config: dict | None = None) -> None:
@@ -104,6 +118,10 @@ class MemoryCore:
         # P2 §M1b 的边界样本待打标队列。复用同一个连接 —— 队列和条目必须同库，
         # 否则「已打标」与「importance_llm 已写入」会分裂成两份真相。
         self._queue = ImportanceQueue(self._store._conn, clock=self._clock)
+        # P2-3：按 episode 累积重要性，达到阈值自动反思一次。
+        self._pending_importance: dict[str, float] = {}
+        self._pending_parents: dict[str, list[str]] = {}
+        self._reflecting = False
 
     # ---------------------------------------------------------------- 槽位
     def _slot(self, key: str, default):
@@ -124,12 +142,17 @@ class MemoryCore:
         return sorted(set(self._config) - self._slots_read)
 
     # ---------------------------------------------------------------- write
+    @_transactional
     def write(self, kind: str, content: str, source: dict,
               refs: list[str] | None = None,
               importance: float | None = None,
               structured: dict | None = None,
               compiled_at: float | None = None,
-              split: str | None = None) -> dict:
+              split: str | None = None,
+              slot: str | None = None,
+              scope: str | None = None,
+              support: int | None = None,
+              polarity: int | None = None) -> dict:
         """`split=None` → 自动按内容散列分到 dev/heldout（同一内容永远同一边）。
 
         显式传 `"dev"` / `"heldout"` 时以调用方为准（审计/测试用）。
@@ -149,9 +172,32 @@ class MemoryCore:
             raise InvalidPayload("content is empty")
         if importance is not None and not (0.0 <= float(importance) <= 1.0):
             raise InvalidPayload("importance must be within [0,1]")
+        # P2-4：容量准入（只在显式配置 capacity 时生效；protect_singletons 见 consolidate）
+        cap = self._slot("capacity", None)
+        if cap is not None and int(cap) > 0:
+            scope_key = str(scope or source.get("scope") or "default")
+            used = sum(1 for it in self._store.all_items()
+                       if str(it.get("scope") or "default") == scope_key
+                       and it.get("tier") != "archived")
+            if used >= int(cap):
+                raise InvalidPayload(f"capacity exceeded for scope {scope_key}: {used}/{cap}")
 
         now = self._clock()
         trust = float(source["trust"])
+        st = dict(structured or {})
+        slot_val = slot or slot_of(st)
+        if slot_val:
+            st["slot"] = slot_val
+        scope_val = str(scope or source.get("scope") or "default")
+        support_val = max(1, int(support if support is not None else (st.get("support") or 1)))
+        polarity_val = int(polarity if polarity is not None else polarity_of(content))
+        if polarity is None and polarity_val == 0:
+            # P1-4：0 留给「不确定」；无极性词且无 hedge 的普通事实是 positive。
+            hedge = any(w in str(content) for w in
+                        ("可能", "也许", "或许", "不确定", "unknown", "maybe", "perhaps"))
+            polarity_val = 0 if hedge else 1
+        if polarity_val not in (-1, 0, 1):
+            raise InvalidPayload("polarity must be -1/0/1")
         # 写入权威三分（`2606.04329`）：记在条目上，随条目存活（不是检索时猜）。
         authority = authority_of(source["type"], trust)
         # T39：来源链（session/tool/parents）+ 污点传播。
@@ -170,6 +216,9 @@ class MemoryCore:
         # 用户直接交互（interaction）不在此列：用户本来就有权下指令。
         guard = write_guard(content, str(source["type"]), trust)
         if guard["taint"]:
+            tainted = 1
+        # P0-4：会话级污点 —— 同一 session 任一条被污染，后续写入继承。
+        if not tainted and self._store.session_tainted(provenance.get("session")):
             tainted = 1
         digest = content_hash(content)
 
@@ -203,12 +252,43 @@ class MemoryCore:
 
         # ⑤ 冲突：新建负知识，不改旧条目  # paper:2602.00415 §3
         contradict_id = None
-        entity = (structured or {}).get("entity")
-        if entity:
-            contradict_id = conflict_with(
-                content, structured,
-                self._store.by_entity(entity, self._slot("conflict_window", 1)))
-        conflicted = contradict_id is not None
+        contradict_ids: list[str] = []
+        supersede_ids: list[str] = []
+        slot_relations: list[tuple[str, str]] = []
+        relation_edges: list[tuple[str, str]] = []
+        if slot_val:
+            # P0-3：同槽位**全部**存量条目逐个分类（不是 LIMIT 1）。
+            existing = self._store.by_slot(slot_val)
+            slot_relations = [(it["id"], rel) for it, rel in
+                              slot_conflicts(content, st, slot_val, existing)]
+            for oid, rel in slot_relations:
+                if rel == "general":
+                    relation_edges.append((oid, "generalizes"))
+                elif rel == "specific":
+                    relation_edges.append((oid, "specializes"))
+            contradict_ids = [iid for iid, rel in slot_relations if rel == "contradictory"]
+            if polarity_val == 1:
+                # 新正面陈述在权威不低时取代旧值；旧条保留，只关闭有效期。
+                # 不确定（0）不得关闭任何条目（P1-4：Uncertain 不施硬约束）。
+                for old in existing:
+                    if old["id"] not in contradict_ids:
+                        continue
+                    if AUTHORITY_RANK.get(authority, 0) >= AUTHORITY_RANK.get(
+                            str(old.get("authority") or "unknown"), 0):
+                        if self._store.set_valid_to(old["id"], now):
+                            supersede_ids.append(old["id"])
+            contradicted = bool(contradict_ids)
+            conflicted = bool(contradict_ids) and polarity_val == -1
+            if contradict_ids:
+                contradict_id = contradict_ids[-1]
+        else:
+            entity = st.get("entity")
+            if entity:
+                contradict_id = conflict_with(
+                    content, st,
+                    self._store.by_entity(entity, self._slot("conflict_window", 1)))
+            conflicted = contradict_id is not None
+            contradicted = conflicted
 
         imp = (float(importance) if importance is not None
                else importance_rule(content, structured=structured, conflict=conflicted,
@@ -231,26 +311,44 @@ class MemoryCore:
         # 实测在 10k 规模上真的撞了 `UNIQUE constraint failed: items.id`。
         # 提到 8 位（32 bit）后同规模碰撞概率降到 0.01% 以下。
         item_id = f"M-{int(now)}-{uuid.uuid4().hex[:8]}"
+        neg_flag = 1 if conflicted else (1 if (slot_val and polarity_val == -1) else 0)
         self._store.insert({
-            "id": item_id, "kind": kind, "content": content, "structured": structured,
+            "id": item_id, "kind": kind, "content": content, "structured": st,
             "source_type": source["type"], "source_ref": source.get("ref"),
             "source_trust": trust, "authority": authority, "provenance": provenance,
             "tainted": tainted, "tier": tier, "importance": imp,
             "importance_llm": None, "confidence": confidence,
             "created_at": now, "last_access": now, "access_count": 1,
             "decay_rate": decay_rate(kind, self._slot("decay_profile", "kind-layered")),
-            "negative": conflicted, "hash": digest,
+            "negative": neg_flag, "hash": digest,
             # 预存二元组：检索侧省掉 10k 次 normalize（内含 re.sub）
             "content_bg": Store.encode_bigrams(content),
             "compiled_at": compiled_at or now,   # I4：信号编译时间（默认同写入时间）
             "split": split,                      # dev 驱动进化 / heldout 只做兑现
             "depth": depth_of(kind, content, source_type=str(source["type"])),
+            "slot": slot_val, "polarity": polarity_val,
+            "scope": scope_val, "support": support_val, "version": 0,
         }, token=self._writer_token)
+        # P2-5：内容版本账本（原文 v0）
+        self._store.add_version(item_id, 0, content, now, "write", provenance.get("parents"))
         for ref_id in (refs or []):
             self._store.add_ref(item_id, ref_id, "cites")
-        if conflicted:
+        if contradict_id and not slot_val:
             self._store.add_ref(item_id, contradict_id, "contradicts")
             self._store.add_ref(contradict_id, item_id, "contradicts")
+        if slot_val:
+            for old_id in supersede_ids:
+                self._store.add_ref(item_id, old_id, "supersedes")
+                self._store.add_ref(old_id, item_id, "superseded_by")
+                self._store.link_validity_edge(old_id, item_id, "superseded_by", now)
+            if conflicted:
+                for cid in contradict_ids:
+                    self._store.add_ref(item_id, cid, "contradicts")
+                    self._store.add_ref(cid, item_id, "contradicts")
+            for oid, rel in relation_edges:
+                self._store.add_ref(item_id, oid, rel)
+                self._store.add_ref(oid, item_id,
+                                    "specializes" if rel == "generalizes" else "generalizes")
 
         if conflicted:
             status = "conflicted"
@@ -261,11 +359,259 @@ class MemoryCore:
         self._store.log(now, "write", item_id, {
             "status": status, "importance": imp, "tier": tier,
             "conflict_with": contradict_id,
+            "superseded": supersede_ids, "slot": slot_val,
+            "scope": scope_val,
         })
+        self._maybe_reflect(st, item_id, imp, kind)
         self._emit("memory.write", {"id": item_id, "kind": kind, "status": status})
         return {"id": item_id, "status": status, "audit_id": item_id,
                 "importance": imp, "split": split,
-                "authority": authority, "tainted": tainted}
+                "authority": authority, "tainted": tainted,
+                "superseded": supersede_ids, "slot": slot_val,
+                "scope": scope_val, "polarity": polarity_val}
+
+    def fuse(self, target_id: str, source_id: str) -> dict:
+        """P2-1：同槽位相容记忆融合成一条（`2601.18642` 相容乘法降权、`2601.02553` 写入时合并）。
+
+        只融合**相容**条目；矛盾（极性相反/值不同）必须走版本链，不能合并。
+        """
+        target = self._store.get(target_id)
+        source = self._store.get(source_id)
+        if not target or not source:
+            return {"fused": False, "reason": "not-found"}
+        slot = target.get("slot") or source.get("slot")
+        if slot and target.get("slot") != source.get("slot"):
+            raise InvalidPayload("cannot fuse different slots")
+        pt = int(target.get("polarity") or 0)
+        ps = int(source.get("polarity") or 0)
+        if (pt == -1) != (ps == -1):
+            raise InvalidPayload("cannot fuse contradictory items")
+        if value_of(target.get("content")) is not None and value_of(source.get("content")) is not None:
+            if value_of(target.get("content")) != value_of(source.get("content")):
+                raise InvalidPayload("cannot fuse different slot values")
+        content = str(target.get("content") or "")
+        extra = str(source.get("content") or "")
+        if extra and extra not in content:
+            content = (content + "；" + extra).strip("；")
+        # P2-2 验收门：两边的关键数值必须都出现在融合结果里，否则拒绝。
+        missing = [n for n in (numbers_of(target.get("content"))
+                               + numbers_of(source.get("content")))
+                   if n not in content]
+        if missing:
+            raise InvalidPayload(f"fuse would lose numbers: {missing}")
+        now = self._clock()
+        prov = dict(target.get("provenance") or {})
+        parents = list(prov.get("parents") or [])
+        parents.extend([source_id] + list((source.get("provenance") or {}).get("parents") or []))
+        prov["parents"] = list(dict.fromkeys(parents))
+        self._store.update_content(
+            target_id, content, content_hash(content),
+            importance=max(float(target.get("importance") or 0),
+                           float(source.get("importance") or 0)),
+            tainted=max(int(target.get("tainted") or 0), int(source.get("tainted") or 0)),
+            provenance=prov)
+        self._store.add_version(target_id, int(target.get("version") or 0) + 1,
+                                content, now, "fuse", [source_id])
+        self._store.set_valid_to(source_id, now)
+        self._store.add_ref(target_id, source_id, "fused_from")
+        self._store.add_ref(source_id, target_id, "fused_into")
+        self._store.log(now, "fuse", target_id, {"source": source_id, "slot": slot})
+        return {"fused": True, "id": target_id, "absorbed": source_id,
+                "content": content, "version": int(target.get("version") or 0) + 1}
+
+    def metric_ledger(self, metric: str | None = None) -> list[dict]:
+        """P2-2：数值账本 —— 每个 metric 保留原始值/时点/来源，不只留最新。"""
+        rows = [it for it in self._store.all_items(include_metric=True)
+                if it["kind"] == "metric"]
+        if metric is not None:
+            rows = [it for it in rows
+                    if (it.get("structured") or {}).get("metric") == metric]
+        rows.sort(key=lambda it: float(it["created_at"]))
+        return [{"id": it["id"], "metric": (it.get("structured") or {}).get("metric"),
+                "value": (it.get("structured") or {}).get("value"),
+                "ts": float(it["created_at"]), "source_ref": it.get("source_ref"),
+                "valid_to": it.get("valid_to"), "tainted": int(it.get("tainted") or 0)}
+                for it in rows]
+
+    def drift(self, chunk_id: str) -> dict:
+        """P2-5：摘要相对原文的漂移（0=无损，1=完全不同），用于「写时损失」度量。"""
+        chunk = self._store.get_chunk(chunk_id)
+        if not chunk:
+            return {"id": chunk_id, "drift": None, "reason": "not-found"}
+        raw = str(chunk.get("raw") or "")
+        summary = str(chunk.get("summary") or "")
+        if not raw:
+            return {"id": chunk_id, "drift": None, "reason": "no-raw"}
+        return {"id": chunk_id, "drift": round(1.0 - _relevance(summary, raw), 5),
+                "summary_len": len(summary), "raw_len": len(raw)}
+
+    def drift_curve(self, item_id: str) -> dict:
+        """P2-5：按版本序列报漂移曲线（相对 v0 原文）。"""
+        vs = self._store.versions(item_id)
+        if not vs:
+            return {"id": item_id, "curve": [], "reason": "no-versions"}
+        base = str(vs[0].get("content") or "")
+        curve = []
+        for v in vs:
+            text = str(v.get("content") or "")
+            curve.append({"version": v["version"], "op": v.get("op"),
+                          "drift": round(1.0 - _relevance(text, base), 5),
+                          "len": len(text), "ts": v.get("ts")})
+        return {"id": item_id, "curve": curve, "versions": len(vs)}
+
+    def reconcile(self, *, mark_stale: bool = True) -> dict:
+        """P2-5：对账 —— 找出父条失效但子条仍 live 的孤儿；只标记，不自动删。"""
+        orphans = self._store.orphans()
+        now = self._clock()
+        marked = []
+        if mark_stale:
+            for o in orphans:
+                if self._store.set_valid_to(o["child"], now):
+                    marked.append(o["child"])
+        self._store.log(now, "reconcile", None,
+                        {"orphans": len(orphans), "marked": marked,
+                         "receipt": "reconcile"})
+        return {"orphans": orphans, "marked": marked, "count": len(orphans)}
+
+    def versions(self, item_id: str) -> list[dict]:
+        return self._store.versions(item_id)
+
+    def graph(self, *, as_of: float | None = None) -> dict:
+        """P3-1：双时间轴图视图（节点=条目，边=带有效期的关系）。"""
+        now = float(as_of if as_of is not None else self._clock())
+        nodes = self._store.all_items(as_of=as_of, include_invalid=(as_of is None))
+        edges = self._store.all_refs(as_of=as_of)
+        return {"as_of": now, "nodes": nodes, "edges": edges}
+
+    def scopes(self) -> list[str]:
+        """P3-3：已存在的命名空间。"""
+        return self._store.scopes()
+
+    def scope_stats(self, scope: str | None = None) -> dict:
+        """P3-2：per-scope 条目/taint/authority 统计。"""
+        rows = self._store.all_items()
+        if scope is not None:
+            rows = [r for r in rows if str(r.get("scope") or "default") == str(scope)]
+        by_scope: dict[str, dict] = {}
+        for r in rows:
+            s = str(r.get("scope") or "default")
+            b = by_scope.setdefault(s, {"count": 0, "tainted": 0, "by_authority": {}})
+            b["count"] += 1
+            b["tainted"] += int(r.get("tainted") or 0)
+            a = str(r.get("authority") or "unknown")
+            b["by_authority"][a] = b["by_authority"].get(a, 0) + 1
+        return {"scope": scope, "scopes": by_scope}
+
+    def write_procedure(self, name: str, steps: list[str], source: dict, *,
+                        scope: str = "default", risk: str = "high",
+                        pitfalls: list[str] | None = None,
+                        checks: list[str] | None = None,
+                        conditions: str = "",
+                        status: str = "draft",
+                        outcome: str = "success",
+                        evidence_ids: list[str] | None = None) -> dict:
+        """P3-1：程序记忆页（`2611.04003`：巩固≠存储；成功/失败双库；验证准入）。"""
+        steps = [str(s).strip() for s in (steps or []) if str(s).strip()]
+        if not steps:
+            raise InvalidPayload("procedure requires steps")
+        if status not in ("draft", "provisional", "confirmed", "contradicted"):
+            raise InvalidPayload(f"unknown procedure status: {status}")
+        if outcome not in ("success", "failure"):
+            raise InvalidPayload(f"unknown procedure outcome: {outcome}")
+        text = f"流程 {name}（{status}/{outcome}）：" + " -> ".join(steps)
+        r = self.write("procedural", text, source,
+                       structured={"procedure": str(name), "steps": steps,
+                                   "pitfalls": list(pitfalls or []),
+                                   "checks": list(checks or []),
+                                   "conditions": str(conditions or ""),
+                                   "status": status, "outcome": outcome,
+                                   "evidence_ids": list(evidence_ids or []),
+                                   "risk": str(risk), "requires_approval": True},
+                       scope=scope)
+        r.update({"procedure": str(name), "steps": steps,
+                  "status": status, "outcome": outcome,
+                  "requires_approval": True, "risk": str(risk)})
+        return r
+
+    def verify_procedure(self, name: str, *, passed: bool,
+                         heldout: bool = False, scope: str | None = None) -> dict:
+        """P3-1：draft → provisional（一次 replay）→ confirmed（heldout replay）。"""
+        proc = self.get_procedure(name, scope=scope)
+        if not proc:
+            return {"verified": False, "reason": "not-found"}
+        status = str(proc.get("status") or "draft")
+        if not passed:
+            self._store.log(self._clock(), "procedure_verify", proc["id"],
+                            {"procedure": name, "passed": False})
+            return {"verified": False, "status": status, "reason": "failed"}
+        new_status = "confirmed" if heldout and status in ("provisional", "confirmed") else "provisional"
+        # 用一条新版本页承载状态迁移；旧页仍按 valid_to 保留历史
+        steps = proc.get("steps") or []
+        r = self.write_procedure(name, steps, {"type": "operator", "trust": 0.9,
+                                               "ref": "procedure_verify"},
+                                 scope=proc.get("scope") or "default",
+                                 risk=proc.get("risk") or "high",
+                                 status=new_status, outcome=proc.get("outcome") or "success",
+                                 pitfalls=proc.get("pitfalls") or [],
+                                 checks=proc.get("checks") or [],
+                                 conditions=proc.get("conditions") or "",
+                                 evidence_ids=proc.get("evidence_ids") or [])
+        self._store.set_valid_to(proc["id"], self._clock())
+        self._store.add_version(r["id"], 0, r.get("content"), self._clock(),
+                                "verify", [proc["id"]])
+        return {"verified": True, "status": new_status, "id": r["id"],
+                "previous": proc["id"]}
+
+    def get_procedure(self, name: str, *, scope: str | None = None) -> dict | None:
+        for it in reversed(self._store.all_items(include_metric=True)):
+            if it["kind"] != "procedural":
+                continue
+            st = it.get("structured") or {}
+            if st.get("procedure") != name:
+                continue
+            if scope is not None and str(it.get("scope") or "default") != str(scope):
+                continue
+            return {"id": it["id"], "procedure": st.get("procedure"),
+                    "steps": st.get("steps") or [],
+                    "pitfalls": st.get("pitfalls") or [],
+                    "checks": st.get("checks") or [],
+                    "conditions": st.get("conditions") or "",
+                    "status": st.get("status") or "draft",
+                    "outcome": st.get("outcome") or "success",
+                    "evidence_ids": st.get("evidence_ids") or [],
+                    "risk": st.get("risk") or "high",
+                    "requires_approval": bool(st.get("requires_approval", True)),
+                    "scope": it.get("scope") or "default",
+                    "valid_to": it.get("valid_to")}
+        return None
+
+    def list_procedures(self, *, scope: str | None = None) -> list[dict]:
+        out = []
+        for it in self._store.all_items():
+            if it["kind"] != "procedural" or it.get("valid_to") is not None:
+                continue
+            st = it.get("structured") or {}
+            if scope is not None and str(it.get("scope") or "default") != str(scope):
+                continue
+            out.append({"id": it["id"], "procedure": st.get("procedure"),
+                        "steps": st.get("steps") or [], "risk": st.get("risk") or "high",
+                        "requires_approval": bool(st.get("requires_approval", True)),
+                        "scope": it.get("scope") or "default"})
+        return out
+
+    def apply_procedure(self, name: str, *, approved: bool = False,
+                        scope: str | None = None) -> dict:
+        """程序性记忆的执行闸：未批准一律返回 `needs_approval`，不执行。"""
+        proc = self.get_procedure(name, scope=scope)
+        if not proc:
+            return {"applied": False, "reason": "not-found", "procedure": name}
+        if proc["requires_approval"] and not approved:
+            return {"applied": False, "reason": "needs_approval",
+                    "procedure": name, "steps": proc["steps"],
+                    "risk": proc["risk"]}
+        self._store.log(self._clock(), "procedure_apply", proc["id"],
+                        {"procedure": name, "approved": bool(approved)})
+        return {"applied": True, "procedure": name, "steps": proc["steps"]}
 
     # --------------------------------------------------------------- 复核队列
     def _enqueue_rank_critical(self, hits: list[dict], budget: int = 3) -> list[str]:
@@ -336,8 +682,18 @@ class MemoryCore:
         self._util_mtime = os.stat(self._utility_file()).st_mtime
         self._util_pending = 0
 
-    def record_utility(self, item_ids: list[str], *, helpful: bool = True) -> dict:
-        """回填「被检索后是否有用」。消费方在任务结束后调用。  # paper:2611.21478 §3"""
+    def record_utility(self, item_ids: list[str], *, helpful: bool = True,
+                       query_id: str | None = None) -> dict:
+        """回填「被检索后是否有用」。消费方在任务结束后调用。  # paper:2611.21478 §3
+
+        P1-3：传 `query_id` 时只允许回填**本次检索真正交付**的 id（否证
+        `2606.04329` 的「prompt 注入 ≠ 实际使用」混账）。
+        """
+        if query_id is not None:
+            consumed = self._store.consumed_ids(str(query_id))
+            missing = [i for i in item_ids if str(i) not in consumed]
+            if missing:
+                raise InvalidPayload(f"utility ids not consumed by {query_id}: {missing}")
         data = self._load_utility()
         items = data.setdefault("items", {})
         for iid in item_ids:
@@ -358,13 +714,35 @@ class MemoryCore:
               as_of: float | None = None,
               include_invalid: bool = False,
               expand: int = 0,
-              reserve_slots: int | None = None) -> list[dict]:
+              reserve_slots: int | None = None,
+              safe: bool = False,
+              scope: str | None = None,
+              unit: str = "item",
+              fusion: str | None = None,
+              negative_only: bool = False,
+              relevance_mode: str | None = None,
+              auto_plan: bool = False,
+              max_tokens: int | None = None,
+              rerank=None,
+              share: bool = False,
+              return_meta: bool = False):
         """`track=False` = **只读查询**：不写 last_access / access_count / 复核队列。
 
         评测必须只读（T27 ⑤）：实测同一 cfg、同一库连跑两次得 1.0 与 0.923 ——
         不是评测不稳定，是**评测自己在改动被评测对象**（touch 改了 recency 因子）。
+
+        P0-4：`safe=True` 是**检索期信任门**：污点条目/未知权威不再进入默认
+        上下文，但保留在 `quarantine` 供审计；负知识单列为 `negative_evidence`，
+        不会被当成事实。`return_meta=True` 返回 dict（默认仍返回 list，向后兼容）。
         """
         now = self._clock()
+        plan = plan_of(q) if auto_plan else None
+        if plan:
+            levels = tuple(plan["levels"])
+            expand = max(int(expand), int(plan["expand"]))
+            k = max(int(k), int(plan["k"]))
+            if max_tokens is None:
+                max_tokens = int(plan["token_budget"])
         rows = []
         if levels is None:
             # 配置槽位（P3 §3.2c T1：索引/检索策略是可进化对象）。
@@ -381,8 +759,18 @@ class MemoryCore:
         # 巩固把原 item 降为 archived（P2 §M5 ③），所以摘要必须可检索，
         # 否则「压完就查不到」——那是删记忆，不是巩固。
         if "chunk" in levels:
-            rows.extend(self._store.all_chunks())
+            rows.extend(self._store.all_chunks(
+                as_of=as_of if as_of is not None else now,
+                include_invalid=include_invalid,
+                scope=scope))
         f = filters or {}
+        if scope is not None and not share:
+            rows = [r for r in rows if str(r.get("scope") or "default") == str(scope)]
+        elif scope is not None and share:
+            # P3-2：跨 scope 共享只允许 authority>=tool 的条目
+            rows = [r for r in rows
+                    if str(r.get("scope") or "default") == str(scope)
+                    or AUTHORITY_RANK.get(str(r.get("authority") or "unknown"), 0) >= 2]
         if f.get("kind") is not None:
             rows = [r for r in rows if r["kind"] == f["kind"]]
         if f.get("tier") is not None:
@@ -419,6 +807,23 @@ class MemoryCore:
                 r["fresh"] = self.fresh(r, now=now)
         if f.get("fresh_only"):
             rows = [r for r in rows if r.get("fresh") is not False]
+        # P2-3：约束模式只返回负知识（不是降低相关性阈值，而是换一个返回面）。
+        if negative_only:
+            rows = [r for r in rows if int(r.get("negative") or 0)
+                    or int(r.get("polarity") or 0) == -1]
+
+        # P1-2：检索单元粒度（item/segment/raw/chunk）——在**检索期**切换。
+        if unit and unit != "item":
+            rows = unit_rows(rows, unit)
+
+        # P0-4：检索期信任门。`tainted` / `authority=unknown` 一律隔离，
+        # 不再只靠调用方记得传 `exclude_tainted`（`2606.04329` RSR 由检索方式决定）。
+        quarantine = [r for r in rows
+                      if int(r.get("tainted") or 0)
+                      or str(r.get("authority") or "unknown") == "unknown"]
+        if safe:
+            qids = {r["id"] for r in quarantine}
+            rows = [r for r in rows if r["id"] not in qids]
 
         # 效用证据注入（`2611.21478`）：检索前把 `<db>.utility.json` 的统计挂到行上。
         # 只读、不改库；track=False 的评测因此完全不受影响。
@@ -430,13 +835,39 @@ class MemoryCore:
                     r["utility"] = rec
 
         # T89：词法层可切换（默认 bigram；bm25 需先过 A/B，判据见 spec/T89.md）
-        mode = str(self._slot("relevance_mode", "bigram"))
+        mode = str(relevance_mode or self._slot("relevance_mode", "bigram"))
         stats = None
         if mode == "bm25":
             from .bm25 import CorpusStats
             stats = CorpusStats([r["content"] for r in rows])
         hits = score_items(q, rows, now=now, include_levels=levels,
                            relevance_mode=mode, stats=stats)
+        # P1-3：候选级重排（只重排候选，不扩/缩候选集）。
+        rerank_meta = None
+        if rerank is not None and hits:
+            from .rerank import NoopReranker, candidate_set_hash
+            impl = NoopReranker() if rerank is True else rerank
+            if isinstance(impl, str):
+                from .rerank import LexicalUtilityReranker
+                impl = LexicalUtilityReranker()
+            ranked = dict(impl.rank(q, hits))
+            for h in hits:
+                h["rerank_score"] = ranked.get(h["item"]["id"], h.get("score", 0.0))
+            hits.sort(key=lambda h: (-float(h.get("rerank_score", 0.0)), h["item"]["id"]))
+            rerank_meta = {"candidate_set_hash": candidate_set_hash(hits),
+                           "reranker": type(impl).__name__, "n": len(hits)}
+        # P1-1：RRF 按名次融合（`2606.06473`）——只在不同量纲的通道间做，
+        # 不把 relevance 与 importance 的绝对分数直接相加。
+        if fusion == "rrf" and hits:
+            by_score = [h["item"]["id"] for h in
+                        sorted(hits, key=lambda x: (-x["score"], x["item"]["id"]))]
+            by_rel = [h["item"]["id"] for h in
+                      sorted(hits, key=lambda x: (-x["breakdown"]["relevance"],
+                                                  x["item"]["id"]))]
+            fused = rrf_fuse([by_score, by_rel])
+            for h in hits:
+                h["score"] = round(fused.get(h["item"]["id"], 0.0), 6)
+            hits.sort(key=lambda x: (-x["score"], x["item"]["id"]))
         # 取代语义：被同 entity 负知识否决的正面陈述退场（`2603.14517` + `2601.02553`）。
         # 只降权不删除 —— 负知识要「可用于否决」，不是「抹掉历史」。
         for h in hits:
@@ -465,9 +896,6 @@ class MemoryCore:
         # 只在返回的 k 条里挑 —— 排在第 k 名之外的条目翻不上来，复核也没有意义。
         if review_budget and review_budget > 0 and track:
             self._enqueue_rank_critical(hits[:k], budget=review_budget)
-        self._store.log(now, "query", None,
-                        {"q": q[:80], "k": k, "hits": len(hits[:k]),
-                         "levels": list(levels)})
         self._emit("memory.query", {"q": q[:80], "hits": len(hits[:k])})
         # T90（`2610.22588` §3.4）：沿关系边做 hop-1 扩展。
         # 历史视图下，边有效期也必须按 as_of 判定（不能按-wall clock）。
@@ -484,12 +912,206 @@ class MemoryCore:
                                  int(h.get("breakdown", {}).get("hop", 0)),
                                  -h.get("score", 0.0), h["item"]["id"]))
         out = self._assemble(hits, k, reserve_slots)
+        for h in out:
+            if h["item"].get("kind") == "chunk":
+                h["evidence_ids"] = list(h["item"].get("parents") or [])
+        budget_used = sum(max(1, len(str(h["item"].get("content") or "")) // 2) for h in out)
+        dropped_for_budget = 0
+        if max_tokens is not None:
+            packed, used = [], 0
+            for h in out:
+                cost = max(1, len(str(h["item"].get("content") or "")) // 2)
+                if used + cost > int(max_tokens):
+                    dropped_for_budget += 1
+                    continue
+                packed.append(h)
+                used += cost
+            out, budget_used = packed, used
+        qid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
+        self._store.log(now, "query", None,
+                        {"q": q[:80], "k": k, "hits": len(hits[:k]),
+                         "levels": list(levels), "query_id": qid,
+                         "consumed": [h["item"]["id"] for h in out],
+                         "safe": bool(safe), "scope": scope})
+        self._store.log(now, "consume", None,
+                        {"query_id": qid, "ids": [h["item"]["id"] for h in out]})
         # Hebbian 更新只在**图参与了本次检索**时发生（expand>0）：否则每条普通查询都要
         # 多一次 UPDATE，侧指标门（S-9 分配 1.1）会把它判成退化。
         if track and expand > 0:
             self._store.reinforce_refs([h["item"]["id"] for h in out],
                                        eta=HEBBIAN_ETA, lam=HEBBIAN_LAMBDA, cap=EDGE_W_CAP)
+        if return_meta:
+            return {
+                "hits": out,
+                "quarantine": quarantine,
+                "negative_evidence": [h for h in out
+                                      if int(h["item"].get("negative") or 0)
+                                      or h["item"].get("polarity") == -1],
+                "vetoed": [h for h in out if h.get("superseded_by")],
+                "query_id": qid,
+                "safe": bool(safe),
+                "scope": scope,
+                "plan": plan,
+                "budget_used": budget_used,
+                "dropped_for_budget": dropped_for_budget,
+                "rerank": rerank_meta,
+            }
         return out
+
+    def query_ex(self, q: str, **kwargs) -> dict:
+        """P0-4 的显式返回：`{hits, quarantine, negative_evidence, vetoed, query_id}`。"""
+        kwargs["return_meta"] = True
+        return self.query(q, **kwargs)
+
+    def query_fused(self, q: str, channels: tuple[str, ...] = ("item", "chunk"),
+                    k: int = 8, **kwargs) -> list[dict]:
+        """P1-5：跨层 RRF 融合（`2606.06473`：按名次，不按分数）。
+
+        每层各自检索，只用名次融合；同一条目在 item/chunk 两层都出现时
+        名次相加，避免某一层的量纲压过另一层。返回 hits 带 `breakdown.fusion`。
+        """
+        rankings: list[list[str]] = []
+        by_id: dict[str, dict] = {}
+        for level in channels:
+            args = dict(kwargs)
+            args.pop("levels", None)
+            res = self.query(q, k=max(k, 32), levels=(level,), track=False,
+                             return_meta=False, **args)
+            rankings.append([h["item"]["id"] for h in res])
+            for h in res:
+                by_id.setdefault(h["item"]["id"], h)
+        fused = rrf_fuse(rankings)
+        out = []
+        for iid, score in fused.items():
+            h = by_id.get(iid)
+            if not h:
+                continue
+            h = dict(h)
+            h["score"] = round(score, 6)
+            h["breakdown"] = dict(h.get("breakdown") or {})
+            h["breakdown"]["fusion"] = "rrf"
+            h["breakdown"]["channels"] = list(channels)
+            out.append(h)
+        out.sort(key=lambda h: (-h["score"], h["item"]["id"]))
+        return out[:k]
+
+    def query_hybrid(self, q: str, k: int = 8, **kwargs) -> list[dict]:
+        """P1-1：三路并行 + RRF（bigram / BM25 / 结构化 exact）。"""
+        args = dict(kwargs)
+        args.pop("relevance_mode", None)
+        args.setdefault("track", False)
+        args.setdefault("review_budget", 0)
+        n = max(k, 32)
+        lexical = self.query(q, k=n, relevance_mode="bigram", **args)
+        bm25 = self.query(q, k=n, relevance_mode="bm25", **args)
+        # 结构化 exact：q 的 token 命中 structured 的槽/实体/kind
+        toks = [t for t in str(q).lower().split() if t]
+        rows = self._store.all_items(include_metric=True)
+        rows += self._store.all_chunks(as_of=self._clock())
+        scored = []
+        for r in rows:
+            blob = json.dumps(r.get("structured") or {}, ensure_ascii=False).lower()
+            slot = str(r.get("slot") or "").lower()
+            hit = sum(1 for t in toks if t in blob or t in slot)
+            if hit:
+                scored.append((hit, str(r["id"])))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        structured_ids = [iid for _h, iid in scored]
+        rankings = [[h["item"]["id"] for h in lexical],
+                    [h["item"]["id"] for h in bm25],
+                    structured_ids]
+        fused = rrf_fuse(rankings)
+        by_id = {}
+        for hits in (lexical, bm25):
+            for h in hits:
+                by_id.setdefault(h["item"]["id"], h)
+        # 结构化通道命中的条目可能没被词法召回：按 id 从存储取回
+        for iid in structured_ids:
+            if iid in by_id:
+                continue
+            it = self._store.get(iid)
+            if it:
+                by_id[iid] = {"item": it, "score": 0.0,
+                              "breakdown": {"relevance": 0.0, "recency": 0.0,
+                                            "importance": 0.0, "structure": 0.0,
+                                            "utility": 0.5, "indirect": False,
+                                            "violation": violation_of(it, now=self._clock())}}
+        out = []
+        for iid, score in fused.items():
+            h = by_id.get(iid)
+            if not h:
+                continue
+            h = dict(h)
+            h["score"] = round(score, 6)
+            h["breakdown"] = dict(h.get("breakdown") or {})
+            h["breakdown"]["fusion"] = "rrf"
+            h["breakdown"]["channels"] = ["bigram", "bm25", "structured"]
+            out.append(h)
+        out.sort(key=lambda h: (-h["score"], h["item"]["id"]))
+        return out[:k]
+
+    def query_zones(self, q: str, k: int = 8, **kwargs) -> dict:
+        """P1-4：三区返回 —— hits / negative_evidence / vetoed（negative 不作答案）。"""
+        res = self.query_ex(q, k=k, **kwargs)
+        hits = [h for h in res["hits"]
+                if not (int(h["item"].get("negative") or 0)
+                        or int(h["item"].get("polarity") or 0) == -1)]
+        return {"hits": hits,
+                "negative_evidence": res.get("negative_evidence") or [],
+                "vetoed": res.get("vetoed") or [],
+                "quarantine": res.get("quarantine") or [],
+                "query_id": res.get("query_id"),
+                "plan": res.get("plan")}
+
+    def open(self, chunk_id: str) -> dict:
+        """P1-5：摘要链回原文（chunk → parents → item），按需下钻。"""
+        chunk = self._store.get_chunk(chunk_id)
+        if not chunk:
+            return {"chunk": None, "parents": [], "items": [], "reason": "not-found"}
+        try:
+            import json as _json
+            parents = _json.loads(chunk.get("parents") or "[]")
+        except (TypeError, ValueError):
+            parents = []
+        items = [self._store.get(pid) for pid in parents]
+        items = [it for it in items if it]
+        return {"chunk": {"id": chunk["id"], "summary": chunk.get("summary"),
+                          "raw": chunk.get("raw"), "parents": parents,
+                          "valid_from": chunk.get("valid_from"),
+                          "authority": chunk.get("authority"),
+                          "tainted": int(chunk.get("tainted") or 0)},
+                "parents": parents, "items": items, "level": "chunk"}
+
+    def assemble_context(self, q: str, *, budget_tokens: int = 1000,
+                         fmt: str = "text", **kwargs) -> dict:
+        """P3-3：确定性上下文装配器（`2606.17016` 稳定前缀 / `2309.02427` 工作记忆视图）。
+
+        同一状态同一查询 → 字节一致（stable id 排序）；预算按估算 token 打包，
+        溢出时返回 dropped 收据，不无声截断。
+        """
+        import hashlib
+        res = self.query_ex(q, k=kwargs.pop("k", 16), **kwargs)
+        candidates = sorted(res["hits"], key=lambda h: str(h["item"]["id"]))
+        # 分层：先 chunk 摘要，再 item 原文；同层按 id 稳定排序
+        chunks = [h for h in candidates if h["item"].get("kind") == "chunk"]
+        items = [h for h in candidates if h["item"].get("kind") != "chunk"]
+        chosen, used, dropped = [], 0, 0
+        for h in chunks + items:
+            cost = max(1, len(str(h["item"].get("content") or "")) // 2)
+            if used + cost > int(budget_tokens):
+                dropped += 1
+                continue
+            chosen.append(h)
+            used += cost
+        chosen.sort(key=lambda h: (0 if h["item"].get("kind") == "chunk" else 1,
+                                   str(h["item"]["id"])))
+        lines = [f"[{h['item'].get('kind')}:{h['item']['id']}] {h['item'].get('content')}"
+                 for h in chosen]
+        text = "\n".join(lines)
+        return {"text": text, "ids": [h["item"]["id"] for h in chosen],
+                "token_estimate": used, "dropped": dropped,
+                "context_key": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
+                "query_id": res.get("query_id")}
 
     @staticmethod
     def _assemble(hits: list[dict], k: int, reserve_slots: int | None) -> list[dict]:
@@ -645,6 +1267,36 @@ class MemoryCore:
     def metric_names(self, prefix: str = "") -> list[str]:
         return self._store.metric_names(prefix)
 
+    def retention_of(self, item: dict, *, now: float | None = None) -> float:
+        """P1-4：保留度走可切换的 profile（指数 / Weibull）。"""
+        current = float(now if now is not None else self._clock())
+        age = current - float(item["created_at"])
+        return retention_for(
+            str(item.get("kind") or "semantic"),
+            float(item["importance"]), float(item["decay_rate"]), age,
+            profile=str(self._slot("retention_model", "exponential")),
+            access_count=int(item.get("access_count") or 0),
+        )
+
+    def retention_breakdown(self, item: dict, *, now: float | None = None) -> dict:
+        """P2-1：半衰期/保留度/访问饱和/legacy 对照，全部可复算。"""
+        current = float(now if now is not None else self._clock())
+        age = current - float(item["created_at"])
+        profile = str(self._slot("retention_model", "exponential"))
+        value = self.retention_of(item, now=current)
+        legacy = retention(float(item["importance"]), float(item["decay_rate"]), age)
+        freq = int(item.get("access_count") or 0)
+        return {
+            "kind": item.get("kind"),
+            "profile": profile,
+            "half_life_hours": round(half_life_hours(float(item["decay_rate"])), 4),
+            "half_life_days": round(half_life_hours(float(item["decay_rate"])) / 24, 4),
+            "retention": round(value, 6),
+            "legacy_exponential": round(legacy, 6),
+            "access_saturation": round(freq / (1 + freq), 6) if freq > 0 else 0.0,
+            "age_hours": round(age / 3600, 3),
+        }
+
     def fresh(self, item: dict, *, now: float | None = None,
               max_age_days: float = 90) -> bool:
         """I4：信号保鲜期。跨核消费前必须调用；过期信号只能做审计项。
@@ -658,6 +1310,40 @@ class MemoryCore:
         return (current - float(compiled)) <= float(max_age_days) * 86400
 
     # --------------------------------------------------------------- forget
+    def restore(self, item_id: str) -> dict:
+        """P0-6：把归档/失效条目恢复为当前有效（淘汰可逆，`2607.25380`）。"""
+        item = self._store.get(item_id)
+        if not item:
+            return {"restored": False, "reason": "not-found", "id": item_id}
+        now = self._clock()
+        ok = self._store.restore(item_id, now)
+        if ok:
+            self._store.add_version(item_id, int(item.get("version") or 0) + 1,
+                                    item.get("content"), now, "restore")
+        return {"restored": bool(ok), "id": item_id,
+                "tier": "short" if item.get("tier") == "archived" else item.get("tier"),
+                "valid_to": None}
+
+    def purge(self, item_id: str, *, hard: bool = False, reason: str = "") -> dict:
+        """P0-6：默认只写墓碑、不物理删除；`hard=True` 才删除（需已归档）。
+
+        旧 `forget(policy='purge')` 走的是硬删除通道，保留兼容；新代码应默认
+        走墓碑，否则「淘汰不可逆」这条论文判据在 API 上仍然是敞开的。
+        """
+        item = self._store.get(item_id)
+        if not item:
+            return {"purged": False, "reason": "not-found", "id": item_id}
+        now = self._clock()
+        if not hard:
+            self._store.tombstone(item_id, now, reason=reason or "tombstone",
+                                  detail={"tier": item.get("tier")})
+            return {"purged": False, "tombstoned": True, "id": item_id,
+                    "reason": "tombstone-only"}
+        if item.get("tier") != "archived":
+            return {"purged": False, "reason": "not-archived", "id": item_id}
+        self._store.purge(item_id, ts=now, reason=reason or "hard-purge")
+        return {"purged": True, "tombstoned": True, "id": item_id}
+
     def forget(self, policy: str = "retention", dry_run: bool = True) -> dict:
         now = self._clock()
         candidates: list[dict] = []
@@ -669,7 +1355,7 @@ class MemoryCore:
                 if it["tier"] == "archived":
                     continue
                 age = now - it["created_at"]
-                ret = retention(float(it["importance"]), float(it["decay_rate"]), age)
+                ret = self.retention_of(it, now=now)
                 if should_archive(it["tier"], it["kind"], ret,
                                   age_days=age / 86400,
                                   purge_after_days=self._slot("purge_after_days", 90)):
@@ -734,6 +1420,7 @@ class MemoryCore:
         return {"candidates": candidates, "archived": archived, "purged": purged}
 
     # ----------------------------------------------------------- consolidate
+    @_transactional
     def consolidate(self, episode_id: str | None = None,
                     window: int = 20, overlap: int = 4) -> dict:
         ep = episode_id or "default"
@@ -753,6 +1440,13 @@ class MemoryCore:
                 continue
             orig = sum(len(it["content"]) for it in seg)
             summary = summarize(seg, max(1, orig // 3))
+            # P2-4：显式受保护的长尾（support=1 且 structured.protected）不压缩。
+            protected = [it for it in seg
+                         if bool((it.get("structured") or {}).get("protected"))]
+            if protected:
+                extra = "。".join(it["content"] for it in protected)
+                if extra and extra not in summary:
+                    summary = (summary + "。" + extra).strip("。")
             keys = [it for it in seg if is_key(it["content"])]
             key_total += len(keys)
             key_kept += sum(1 for it in keys if it["content"] in summary)
@@ -760,10 +1454,30 @@ class MemoryCore:
             imp = max(float(it["importance"]) for it in seg)
             trust = max(float(it["source_trust"]) for it in seg)
             decay = min(float(it["decay_rate"]) for it in seg)
-            self._store.insert_chunk(f"C-{ep}-{int(start_ts)}-{n_chunks}",
-                                     ep, start_ts, end_ts, summary,
+            # P0-2：来源链/污点/权威必须继承；任何一项都不能被摘要洗白。
+            parents = [it["id"] for it in seg]
+            tainted = max(int(it.get("tainted") or 0) for it in seg)
+            auth_rank = min(AUTHORITY_RANK.get(str(it.get("authority") or "unknown"), 0)
+                            for it in seg)
+            authority = AUTHORITY_BY_RANK[auth_rank]
+            scopes = {str(it.get("scope") or "default") for it in seg}
+            scope = scopes.pop() if len(scopes) == 1 else "mixed"
+            raw = "\n".join(it["content"] for it in seg)
+            cid = f"C-{ep}-{int(start_ts)}-{n_chunks}"
+            self._store.insert_chunk(cid, ep, start_ts, end_ts, summary,
                                      importance=imp, source_trust=trust,
-                                     decay_rate=decay, tier="long")
+                                     decay_rate=decay, tier="long",
+                                     parents=parents, tainted=tainted,
+                                     authority=authority,
+                                     provenance={"kind": "consolidation",
+                                                 "episode": ep,
+                                                 "parents": parents},
+                                     raw=raw, valid_from=now, scope=scope,
+                                     support=len(seg))
+            for pid in parents:
+                self._store.add_ref(cid, pid, "derived_from")
+            # P2-5：摘要版本入账（v1 相对原文的漂移可算）
+            self._store.add_version(cid, 1, summary, now, "consolidate", parents)
             n_chunks += 1
             orig_total += orig
             sum_total += len(summary)
@@ -777,8 +1491,10 @@ class MemoryCore:
             for it in seg:
                 if it.get("tier") == "archived":
                     continue
+                if bool((it.get("structured") or {}).get("protected")):
+                    continue
                 age = now - float(it["created_at"])
-                ret = retention(float(it["importance"]), float(it["decay_rate"]), age)
+                ret = self.retention_of(it, now=now)
                 if should_archive(it["tier"], it["kind"], ret,
                                   age_days=age / 86400,
                                   purge_after_days=self._slot("purge_after_days", 90)):
@@ -797,6 +1513,41 @@ class MemoryCore:
                 "retention": retention_rate, "archived": archived, "dropped": 0}
 
     # -------------------------------------------------------------- reflect
+    def _maybe_reflect(self, structured: dict, item_id: str, imp: float, kind: str) -> None:
+        """P2-3：重要性累积触发（`2304.03442` §4.2）；低于阈值不触发。"""
+        if self._reflecting or kind not in ("episodic", "semantic"):
+            return
+        ep = str((structured or {}).get("episode") or "")
+        if not ep:
+            return
+        self._pending_importance[ep] = self._pending_importance.get(ep, 0.0) + float(imp)
+        self._pending_parents.setdefault(ep, []).append(item_id)
+        threshold = float(self._slot("reflect_threshold", 150))
+        if self._pending_importance[ep] < threshold:
+            return
+        parents = list(self._pending_parents.get(ep, []))
+        self._pending_importance[ep] = 0.0
+        self._pending_parents[ep] = []
+        self._reflecting = True
+        now = self._clock()
+        try:
+            text = (f"反思（自动触发）：{ep} 的重要性累积超过阈值 "
+                    f"{threshold:g}，涉及 {len(parents)} 条证据")
+            r = self.write("reflective", text,
+                           {"type": "reflection", "ref": "auto_reflect", "trust": 0.8,
+                            "parents": parents},
+                           refs=parents,
+                           structured={"episode": ep, "auto": True,
+                                       "parents": parents})
+            for pid in parents:
+                self._store.add_ref(r["id"], pid, "reflects_on")
+            self._store.log(now, "reflect_auto", r["id"],
+                            {"episode": ep, "parents": parents,
+                             "threshold": threshold})
+        finally:
+            self._reflecting = False
+
+    @_transactional
     def reflect(self, trigger: str, context: dict, episode: str | None = None) -> dict:
         tmpl = REFLECT_TEMPLATES.get(trigger)
         if tmpl is None:
@@ -813,13 +1564,25 @@ class MemoryCore:
         ctx = dict(context or {})
         ctx.setdefault("episode", ep)
         text = tmpl.format(**ctx)
+        # P0-2：反思必须带来源链，污点/权威由父条目继承（`2605.15338`）。
+        parents = []
+        for key in ("evidence_ids", "parents", "source_ids"):
+            val = ctx.get(key)
+            if isinstance(val, (list, tuple)):
+                parents.extend(str(x) for x in val if x)
+        parents = list(dict.fromkeys(parents))
         r = self.write("reflective", text,
-                       {"type": "system", "ref": "reflect", "trust": 0.8},
-                       structured={"episode": ep, "trigger": trigger})
+                       {"type": "reflection", "ref": "reflect", "trust": 0.8,
+                        "parents": parents},
+                       refs=parents,
+                       structured={"episode": ep, "trigger": trigger,
+                                   "parents": parents})
         self._store.log(self._clock(), "reflect", r["id"],
-                        {"trigger": trigger, "episode": ep})
+                        {"trigger": trigger, "episode": ep, "parents": parents})
         self._emit("memory.reflect", {"trigger": trigger, "episode": ep})
-        return {"id": r["id"], "status": "written", "count": count + 1}
+        return {"id": r["id"], "status": "written", "count": count + 1,
+                "parents": parents, "authority": r.get("authority"),
+                "tainted": r.get("tainted")}
 
     # ---------------------------------------------------------------- audit
     @property

@@ -50,6 +50,79 @@ def polarity(text: str) -> int:
     return 0
 
 
+def slot_of(structured) -> str | None:
+    """规范化槽位：显式 slot，或 entity:attribute。没有则 None。"""
+    if not isinstance(structured, dict):
+        return None
+    explicit = structured.get("slot")
+    if explicit:
+        return str(explicit)
+    entity = structured.get("entity")
+    attr = structured.get("attribute") or structured.get("key")
+    if entity and attr:
+        return f"{entity}:{attr}"
+    return None
+
+
+_VALUE = re.compile(r"(?:是|为|=|:|：)\s*([^\s，。；,;]+)")
+
+
+def value_of(text: str) -> str | None:
+    """抽取「是/为/:/=」后面的值；用于同槽位不同值的判定。"""
+    m = _VALUE.search(str(text or ""))
+    if m:
+        return m.group(1).strip().strip("。；;，,")
+    m = re.search(r"\b(\d+(?:\.\d+)?)\b", str(text or ""))
+    return m.group(1) if m else None
+
+
+def _sim(a: str, b: str) -> float:
+    ga, gb = _topic_grams(a), _topic_grams(b)
+    if not ga or not gb:
+        return 0.0
+    return len(ga & gb) / len(ga | gb)
+
+
+def relation_of(content: str, structured, other: dict, *, slot: str | None = None) -> str:
+    """同槽位关系：compatible / contradictory / general / specific / uncertain。
+
+    P0-3（`2603.00270` 同键旧值侵入、`2601.18642` 四类关系）：
+    不再只看极性词；同 slot 下「值不同」也算矛盾（端口 8080 vs 9090 是典型）。
+    """
+    text = str(content or "")
+    old = str(other.get("content") or "")
+    p_new = polarity(text)
+    p_old = polarity(old)
+    # 显式否定/肯定相反
+    if p_new * p_old == -1:
+        return "contradictory"
+    # 同槽位不同值：即便都无极性词，也判矛盾
+    v_new, v_old = value_of(text), value_of(old)
+    if v_new is not None and v_old is not None and v_new != v_old:
+        return "contradictory"
+    # 更一般/更具体：槽位相同，但一方覆盖另一方的主题
+    topic_new, topic_old = _topic_grams(text), _topic_grams(old)
+    if topic_new and topic_old:
+        if topic_new < topic_old:
+            return "general"
+        if topic_old < topic_new:
+            return "specific"
+    if p_new == 0 or p_old == 0:
+        return "uncertain" if p_new != p_old else "compatible"
+    return "compatible"
+
+
+def slot_conflicts(content: str, structured, slot: str,
+                   existing_items: list[dict]) -> list[tuple[dict, str]]:
+    """同 slot 的全部存量条目逐个分类，返回 [(item, relation)]。"""
+    out: list[tuple[dict, str]] = []
+    for it in existing_items:
+        if (it.get("structured") or {}).get("slot") != slot and it.get("slot") != slot:
+            continue
+        out.append((it, relation_of(content, structured, it, slot=slot)))
+    return out
+
+
 def conflict_with(content: str, structured, existing_items) -> str | None:
     """确定性冲突判定：同 entity 且极性**相反** → 返回被冲突条目 id。  # paper:2606.04329 §4
 
@@ -145,6 +218,10 @@ def superseded_by(item: dict, others: list[dict]) -> str | None:
     for other in others:
         if not other.get("negative"):
             continue
+        # P0-3：负知识只能取代**它之后**写入的正面陈述；旧负知识不得
+        # 永久压制新的事实（否则一条早期 negative 会把后续所有更新封死）。
+        if float(other.get("created_at") or 0.0) < float(item.get("created_at") or 0.0):
+            continue
         if (other.get("structured") or {}).get("entity") != entity:
             continue
         if polarity(other.get("content") or "") * p != -1:
@@ -165,10 +242,10 @@ def superseded_by(item: dict, others: list[dict]) -> str | None:
 
 AUTHORITY_RANK = {"unknown": 0, "inferred": 1, "tool": 2, "direct": 3}  # P8: M-12
 AUTHORITY_BY_RANK = {v: k for k, v in AUTHORITY_RANK.items()}
-_DIRECT_TYPES = {"user", "human", "operator", "owner", "direct"}
+_DIRECT_TYPES = {"user", "human", "operator", "owner", "direct", "interaction", "chat"}
 _TOOL_TYPES = {"tool", "env", "environment", "file", "code", "test", "sandbox", "measure"}
 _INFERRED_TYPES = {"model", "llm", "inference", "reflection", "genesis", "evolution",
-                   "agent", "self", "derived"}
+                   "agent", "self", "derived", "web", "document", "external", "tentacle"}
 
 
 def authority_of(source_type: str, trust: float = 0.5) -> str:
@@ -214,6 +291,51 @@ def retention(importance: float, decay_rate: float, age_seconds: float) -> float
     """保留度 = importance × exp(-λ × 小时数)。  # paper:2601.18642 §3"""
     hours = max(0.0, age_seconds) / 3600.0
     return importance * math.exp(-decay_rate * hours)
+
+
+# Weibull 形状参数（`2601.18642`：长期 β<1 亚线性，短期 β>1 超线性）
+WEIBULL_BETA = {
+    "episodic": 1.2,
+    "semantic": 0.8,
+    "procedural": 0.8,
+    "reflective": 0.9,
+    "metric": 0.8,
+}
+
+
+def half_life_hours(decay_rate: float) -> float:
+    """指数衰减的半衰期（小时）：ln2/λ。"""
+    return math.log(2) / decay_rate if decay_rate > 0 else float("inf")
+
+
+def retention_weibull(importance: float, decay_rate: float, age_seconds: float,
+                      *, kind: str = "semantic", access_count: int = 0) -> float:
+    """Weibull 保留度 + 访问频率饱和调制（P2-1，`2601.18642`）。
+
+    S(t) = exp(-(t/η)^β)，β 按 kind；η 由指数半衰期反推，保证同一 λ 下
+    t=半衰期 时 S=0.5。访问频率项 f/(1+f) 是乘性调制：频繁访问提升，
+    但不会线性刷分（论文要求频率项饱和）。
+    """
+    import math
+    hours = max(0.0, age_seconds) / 3600.0
+    beta = float(WEIBULL_BETA.get(str(kind), 0.9))
+    hl = half_life_hours(float(decay_rate))
+    if hours <= 0 or hl == float("inf"):
+        return float(importance)
+    eta = hl / (math.log(2) ** (1.0 / beta)) if beta > 0 else hl
+    s = math.exp(-((hours / eta) ** beta))
+    freq = float(access_count) / (1.0 + float(access_count)) if access_count > 0 else 0.0
+    # 0.15 上限是工程判断（论文只要求饱和、未给系数）：访问最多 +15%，不压过重要性
+    return float(importance) * s * (1.0 + 0.15 * freq)
+
+
+def retention_for(kind: str, importance: float, decay_rate: float, age_seconds: float,
+                  *, profile: str = "kind-layered", access_count: int = 0) -> float:
+    """按 profile 选择保留度模型；`weibull` 是 P2-1 的新档，旧档保持原样。"""
+    if profile == "weibull":
+        return retention_weibull(importance, decay_rate, age_seconds,
+                                 kind=kind, access_count=access_count)
+    return retention(importance, decay_rate, age_seconds)
 
 
 def depth_of(kind: str, content: str, *, source_type: str = "") -> str:
@@ -290,3 +412,41 @@ def should_archive(tier: str, kind: str, ret: float, *,
     if tier == "long":
         return ret < LONG_TIER_RETENTION
     return ret < ARCHIVE_RETENTION
+
+
+def intent_of(q: str) -> str:
+    """零 LLM 的查询意图分类（P1-2，`2601.02553`）。"""
+    t = str(q or "")
+    if any(w in t for w in ("不是", "没有", "禁止", "否定", "never", "not ")):
+        return "negation"
+    if any(w in t for w in ("之前", "之后", "历史", "当时", "as of", "before", "after")):
+        return "temporal"
+    if any(w in t for w in ("为什么", "如何", "关系", "步骤", "链路", "why", "how", "relate")):
+        return "multi_hop"
+    if any(w in t for w in ("哪个", "是谁", "哪里", "实体", "entity")):
+        return "entity_lookup"
+    return "single_hop"
+
+
+def plan_of(q: str) -> dict:
+    """意图 → (levels, expand, k, token_budget)（判据先写在代码里，可审计）。"""
+    intent = intent_of(q)
+    if intent == "multi_hop":
+        return {"intent": intent, "levels": ("item", "chunk"), "expand": 1,
+                "k": 12, "token_budget": 1600}
+    if intent == "temporal":
+        return {"intent": intent, "levels": ("item", "chunk"), "expand": 0,
+                "k": 10, "token_budget": 1200}
+    if intent == "negation":
+        return {"intent": intent, "levels": ("item",), "expand": 0,
+                "k": 8, "token_budget": 800}
+    if intent == "entity_lookup":
+        return {"intent": intent, "levels": ("item",), "expand": 0,
+                "k": 6, "token_budget": 600}
+    return {"intent": intent, "levels": ("item", "chunk"), "expand": 0,
+            "k": 8, "token_budget": 1000}
+
+
+def numbers_of(text: str) -> list[str]:
+    """抽取数值（P2-2 融合验收门 θ_preserve：关键数值必须全部存活）。"""
+    return [m.group(0) for m in re.finditer(r"\d+(?:\.\d+)?", str(text or ""))]

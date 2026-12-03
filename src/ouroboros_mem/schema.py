@@ -29,7 +29,12 @@ CREATE TABLE IF NOT EXISTS items (
   split          TEXT NOT NULL DEFAULT 'dev',
   valid_from     REAL,
   valid_to       REAL,
-  depth          TEXT
+  depth          TEXT,
+  slot           TEXT,
+  polarity       INTEGER NOT NULL DEFAULT 0,
+  scope          TEXT NOT NULL DEFAULT 'default',
+  support        INTEGER NOT NULL DEFAULT 1,
+  version        INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_items_hash ON items(hash);
 CREATE INDEX IF NOT EXISTS ix_items_kind ON items(kind);
@@ -38,6 +43,8 @@ CREATE INDEX IF NOT EXISTS ix_items_split ON items(split);
 CREATE INDEX IF NOT EXISTS ix_items_tier ON items(tier);
 CREATE INDEX IF NOT EXISTS ix_items_kind_tier ON items(kind, tier);
 CREATE INDEX IF NOT EXISTS ix_items_metric ON items(json_extract(structured,'$.metric'));
+CREATE INDEX IF NOT EXISTS ix_items_slot ON items(slot);
+CREATE INDEX IF NOT EXISTS ix_items_scope ON items(scope);
 
 CREATE TABLE IF NOT EXISTS refs (
   from_id    TEXT NOT NULL,
@@ -55,8 +62,32 @@ CREATE TABLE IF NOT EXISTS episodes (
 
 CREATE TABLE IF NOT EXISTS chunks (
   id TEXT PRIMARY KEY, episode_id TEXT NOT NULL,
-  start_ts REAL NOT NULL, end_ts REAL NOT NULL, summary TEXT
+  start_ts REAL NOT NULL, end_ts REAL NOT NULL, summary TEXT,
+  importance REAL NOT NULL DEFAULT 0.5,
+  source_trust REAL NOT NULL DEFAULT 0.5,
+  decay_rate REAL NOT NULL DEFAULT 0.001,
+  last_access REAL, access_count INTEGER NOT NULL DEFAULT 0,
+  tier TEXT NOT NULL DEFAULT 'long',
+  parents TEXT, tainted INTEGER NOT NULL DEFAULT 0,
+  authority TEXT NOT NULL DEFAULT 'unknown',
+  provenance TEXT, raw TEXT,
+  valid_from REAL, valid_to REAL,
+  scope TEXT NOT NULL DEFAULT 'default',
+  support INTEGER NOT NULL DEFAULT 1
 );
+
+CREATE TABLE IF NOT EXISTS tombstones (
+  id TEXT PRIMARY KEY, item_id TEXT NOT NULL, content_hash TEXT,
+  ts REAL NOT NULL, reason TEXT, detail TEXT
+);
+
+CREATE TABLE IF NOT EXISTS item_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL,
+  version INTEGER NOT NULL, content TEXT, content_hash TEXT,
+  ts REAL NOT NULL, op TEXT, parents TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_versions_item ON item_versions(item_id);
+
 
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

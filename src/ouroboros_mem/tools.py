@@ -17,9 +17,12 @@ class MemoryTools:
 
     # ---- LTM ----
     def ADD(self, content: str, source: dict, *, kind: str = "semantic",
-            importance: float | None = None, structured: dict | None = None) -> dict:
+            importance: float | None = None, structured: dict | None = None,
+            slot: str | None = None, scope: str | None = None,
+            support: int | None = None) -> dict:
         return self.core.write(kind, content, source, importance=importance,
-                               structured=structured)
+                               structured=structured, slot=slot, scope=scope,
+                               support=support)
 
     def UPDATE(self, old_id: str, content: str, source: dict, *,
                kind: str = "semantic", reason: str = "update") -> dict:
@@ -33,8 +36,11 @@ class MemoryTools:
 
     # ---- STM ----
     def RETRIEVE(self, q: str, k: int = 8, *, filters: dict | None = None,
-                 as_of: float | None = None, expand: int = 0) -> list[dict]:
-        return self.core.query(q, k=k, filters=filters, as_of=as_of, expand=expand)
+                 as_of: float | None = None, expand: int = 0,
+                 safe: bool = True, scope: str | None = None) -> list[dict]:
+        """默认 `safe=True`：原语层是自动上下文路径，不能默认把污点带进去。"""
+        return self.core.query(q, k=k, filters=filters, as_of=as_of, expand=expand,
+                               safe=safe, scope=scope)
 
     def SUMMARY(self, episode_id: str | None = None, *,
                 window: int = 20, overlap: int = 4) -> dict:

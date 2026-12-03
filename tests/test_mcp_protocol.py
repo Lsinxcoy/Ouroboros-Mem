@@ -38,8 +38,9 @@ def test_mcp_roundtrip(tmp_path):
     assert len(out) == 5, out
     by_id = {m["id"]: m for m in out}
     assert by_id[1]["result"]["serverInfo"]["name"] == "ouroboros-mem"
-    assert {t["name"] for t in by_id[2]["result"]["tools"]} == {
-        "memory_write", "memory_query", "memory_forget", "memory_stats", "memory_audit"}
+    assert {t["name"] for t in by_id[2]["result"]["tools"]} >= {
+        "memory_write", "memory_query", "memory_forget", "memory_stats", "memory_audit",
+        "memory_query_ex", "memory_restore", "memory_purge", "memory_benchmark"}
     write = by_id[3]["result"]
     assert write["isError"] is False and "accepted" in write["content"][0]["text"]
     query = json.loads(by_id[4]["result"]["content"][0]["text"])

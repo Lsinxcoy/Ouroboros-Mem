@@ -1,8 +1,10 @@
 """SQLite 存储层（唯一持有连接的地方，不对外导出）。"""
 import json
 import sqlite3
+from contextlib import contextmanager
 
 from .schema import DDL
+from .hash import content_hash
 
 
 # Hebbian 边权参数（`2604.16839` §4.1：η=0.02 / λ=0.995）
@@ -16,8 +18,9 @@ class Store:
         self.db_path = db_path
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._txn_depth = 0
         self._conn.executescript(DDL)
-        self._conn.commit()
+        self._commit()
         self._ensure_columns()
         # 强制托管（P1 §7 L1「任何核心绕过 memory.write 直接写库 → 断言越权被拒」）：
         # 裸 Store 没有写凭据，insert 一律拒。凭据只能由 MemoryCore 在构造时
@@ -35,12 +38,39 @@ class Store:
             raise RuntimeError("writer token 已绑定，不能重新绑定")
         self._writer_token = token
 
+    def _commit(self) -> None:
+        """事务内不提交；只有最外层事务退出时才真正 commit。"""
+        if self._txn_depth == 0:
+            self._conn.commit()
+
+    @contextmanager
+    def transaction(self):
+        """原子写入边界（P0-1，`2611.36706` 事务式写入）。
+
+        事务内所有 Store 方法都走 `_commit()`，不会提前提交；异常则整批回滚。
+        嵌套调用只增加深度，由最外层提交/回滚。
+        """
+        self._txn_depth += 1
+        if self._txn_depth == 1:
+            self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except Exception:
+            self._txn_depth -= 1
+            if self._txn_depth == 0:
+                self._conn.rollback()
+            raise
+        else:
+            self._txn_depth -= 1
+            if self._txn_depth == 0:
+                self._commit()
+
     def _ensure_columns(self) -> None:
         """老库平滑升级：缺列则 ALTER（T09 / I4）。"""
         rcols = {r[1] for r in self._conn.execute("PRAGMA table_info(refs)")}
         if "weight" not in rcols:
             self._conn.execute("ALTER TABLE refs ADD COLUMN weight REAL DEFAULT 1.0")
-            self._conn.commit()
+            self._commit()
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(items)")}
         for name, decl in (("archived_at", "REAL"), ("compiled_at", "REAL"),
                            ("split", "TEXT NOT NULL DEFAULT 'dev'"),
@@ -56,8 +86,15 @@ class Store:
                            # T82：有效期区间（`2501.13956` 双时间轴）。
                            # valid_to=NULL ⇒ 仍然有效；valid_to 非空 ⇒ 该时点后失效。
                            ("valid_from", "REAL"), ("valid_to", "REAL"),
-                           # T86：记忆深度（`2606.26806` 表层/情节/语义/目标）
-                           ("depth", "TEXT")):
+                           # T86：记忆深度（`2606.26808` 表层/情节/语义/目标）
+                           ("depth", "TEXT"),
+                           # P0-3：槽位（entity:attribute）与三态极性
+                           ("slot", "TEXT"), ("polarity", "INTEGER NOT NULL DEFAULT 0"),
+                           # P3-2：命名空间；P2-4：support（单例长尾保护）
+                           ("scope", "TEXT NOT NULL DEFAULT 'default'"),
+                           ("support", "INTEGER NOT NULL DEFAULT 1"),
+                           # P2-5：内容版本账本
+                           ("version", "INTEGER NOT NULL DEFAULT 0")):
             if name not in cols:
                 self._conn.execute(f"ALTER TABLE items ADD COLUMN {name} {decl}")
         # chunks 需要可检索：score_items 要 last_access / decay_rate / importance /
@@ -72,12 +109,29 @@ class Store:
                            ("source_trust", "REAL NOT NULL DEFAULT 0.5"),
                            ("decay_rate", "REAL NOT NULL DEFAULT 0.001"),
                            ("last_access", "REAL"), ("access_count", "INTEGER NOT NULL DEFAULT 0"),
-                           ("tier", "TEXT NOT NULL DEFAULT 'long'")):
+                           ("tier", "TEXT NOT NULL DEFAULT 'long'"),
+                           # P0-2：巩固产物必须继承来源链/污点/权威，不能洗白
+                           ("parents", "TEXT"), ("tainted", "INTEGER NOT NULL DEFAULT 0"),
+                           ("authority", "TEXT NOT NULL DEFAULT 'unknown'"),
+                           ("provenance", "TEXT"), ("raw", "TEXT"),
+                           # P0-5：chunk 的时点
+                           ("valid_from", "REAL"), ("valid_to", "REAL"),
+                           # P3-2 / P2-4
+                           ("scope", "TEXT NOT NULL DEFAULT 'default'"),
+                           ("support", "INTEGER NOT NULL DEFAULT 1")):
             if name not in ccols:
                 self._conn.execute(f"ALTER TABLE chunks ADD COLUMN {name} {decl}")
         # 老库回填：没有 valid_from 的行视为「自创建起有效」
         self._conn.execute("UPDATE items SET valid_from = created_at WHERE valid_from IS NULL")
-        self._conn.commit()
+        self._conn.execute("UPDATE chunks SET valid_from = end_ts WHERE valid_from IS NULL")
+        # 老库的 negative 位映射到三态极性；slot 从 structured 回填
+        self._conn.execute(
+            "UPDATE items SET polarity = CASE WHEN negative=1 THEN -1 ELSE 0 END "
+            "WHERE polarity = 0 AND negative = 1")
+        self._conn.execute(
+            "UPDATE items SET slot = json_extract(structured,'$.slot') "
+            "WHERE slot IS NULL AND structured IS NOT NULL")
+        self._commit()
 
     # ---- 读取 ----
     def by_hash(self, h: str) -> dict | None:
@@ -90,6 +144,149 @@ class Store:
             "SELECT * FROM items WHERE split = ? AND archived_at IS NULL", (split,)
         ).fetchall()
         return [self._row(r) for r in rows]
+
+    def by_slot(self, slot: str, *, include_invalid: bool = False,
+                as_of: float | None = None) -> list[dict]:
+        """同槽位的全部条目（P0-3：不再 LIMIT 1）。"""
+        conds = ["slot = ?"]
+        params: list = [slot]
+        if not include_invalid:
+            if as_of is None:
+                conds.append("valid_to IS NULL")
+            else:
+                conds.append("valid_from <= ?")
+                conds.append("(valid_to IS NULL OR valid_to > ?)")
+                params.extend([float(as_of), float(as_of)])
+        sql = "SELECT * FROM items WHERE " + " AND ".join(conds)
+        rows = self._conn.execute(sql, params).fetchall()
+        return [self._row(r) for r in rows]
+
+    def session_tainted(self, session: str | None) -> bool:
+        """会话级污点：同一 session 任一条被污染 ⇒ 后续写入继承。"""
+        if not session:
+            return False
+        row = self._conn.execute(
+            "SELECT 1 FROM items WHERE tainted = 1 AND "
+            "json_extract(provenance,'$.session') = ? LIMIT 1", (str(session),)).fetchone()
+        return row is not None
+
+    def set_valid_to(self, item_id: str, at: float) -> bool:
+        cur = self._conn.execute(
+            "UPDATE items SET valid_to = ? WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
+            (float(at), item_id, float(at)))
+        self._commit()
+        return bool(cur.rowcount)
+
+    def restore(self, item_id: str, ts: float) -> bool:
+        cur = self._conn.execute(
+            "UPDATE items SET "
+            "tier = CASE WHEN tier='archived' THEN 'short' ELSE tier END, "
+            "archived_at = NULL, valid_to = NULL WHERE id = ?", (item_id,))
+        self._commit()
+        if cur.rowcount:
+            self._conn.execute(
+                "INSERT INTO audit (ts, action, target, detail) VALUES (?,?,?,?)",
+                (ts, "restore", item_id, json.dumps({"reason": "restore"}, ensure_ascii=False)))
+            self._commit()
+        return bool(cur.rowcount)
+
+    def get_chunk(self, cid: str) -> dict | None:
+        row = self._conn.execute("SELECT * FROM chunks WHERE id=?", (cid,)).fetchone()
+        return dict(row) if row else None
+
+    def update_content(self, item_id: str, content: str, digest: str, *,
+                       importance: float | None = None, tainted: int | None = None,
+                       provenance: dict | None = None) -> bool:
+        """P2-1：融合后的正文/哈希/重要度/污点一次更新（不新建条目）。"""
+        sets = ["content=?", "hash=?", "version=version+1"]
+        vals: list = [str(content), str(digest)]
+        if importance is not None:
+            sets.append("importance=MAX(importance, ?)")
+            vals.append(float(importance))
+        if tainted is not None:
+            sets.append("tainted=MAX(tainted, ?)")
+            vals.append(int(tainted))
+        if provenance is not None:
+            sets.append("provenance=?")
+            vals.append(json.dumps(provenance, ensure_ascii=False))
+        vals.append(str(item_id))
+        cur = self._conn.execute("UPDATE items SET " + ", ".join(sets) + " WHERE id=?", vals)
+        self._commit()
+        return bool(cur.rowcount)
+
+    def tombstone(self, item_id: str, ts: float, *, reason: str = "purge",
+                  detail: dict | None = None) -> None:
+        item = self.get(item_id) or {}
+        self._conn.execute(
+            "INSERT OR REPLACE INTO tombstones (id, item_id, content_hash, ts, reason, detail) "
+            "VALUES (?,?,?,?,?,?)",
+            (f"T-{item_id}", item_id, item.get("hash"), float(ts), reason,
+             json.dumps(detail or {}, ensure_ascii=False)))
+        self._commit()
+
+    def tombstones(self) -> list[dict]:
+        rows = self._conn.execute("SELECT * FROM tombstones ORDER BY ts DESC").fetchall()
+        return [dict(r) for r in rows]
+
+    def add_version(self, item_id: str, version: int, content: str | None,
+                    ts: float, op: str, parents: list[str] | None = None) -> None:
+        self._conn.execute(
+            "INSERT INTO item_versions (item_id, version, content, content_hash, ts, op, parents) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (item_id, int(version), content, content_hash(content) if content else None,
+             float(ts), op, json.dumps(parents or [], ensure_ascii=False)))
+        self._commit()
+
+    def versions(self, item_id: str) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM item_versions WHERE item_id=? ORDER BY version ASC, id ASC",
+            (item_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def orphans(self) -> list[dict]:
+        """P2-5：父条已失效、子条仍 live 的派生孤儿。"""
+        rows = self._conn.execute(
+            "SELECT r.from_id AS child, r.to_id AS parent, r.relation "
+            "FROM refs r JOIN items c ON c.id=r.from_id JOIN items p ON p.id=r.to_id "
+            "WHERE r.relation IN ('derived_from','derived','summarized_from','reflects_on') "
+            "AND p.valid_to IS NOT NULL AND c.valid_to IS NULL").fetchall()
+        return [dict(r) for r in rows]
+
+    def all_refs(self, *, as_of: float | None = None) -> list[dict]:
+        """P3-1：双时间轴图视图 —— 边只在 [valid_from, valid_to) 内可见。"""
+        if as_of is None:
+            rows = self._conn.execute(
+                "SELECT from_id, to_id, relation, weight, valid_from, valid_to "
+                "FROM refs").fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT from_id, to_id, relation, weight, valid_from, valid_to "
+                "FROM refs WHERE (valid_from IS NULL OR valid_from <= ?) "
+                "AND (valid_to IS NULL OR valid_to > ?)",
+                (float(as_of), float(as_of))).fetchall()
+        return [{"from": r["from_id"], "to": r["to_id"], "relation": r["relation"],
+                 "weight": float(r["weight"] if r["weight"] is not None else HEBBIAN_ETA),
+                 "valid_from": r["valid_from"], "valid_to": r["valid_to"]}
+                for r in rows]
+
+    def scopes(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT scope FROM items WHERE scope IS NOT NULL ORDER BY scope").fetchall()
+        return [r[0] for r in rows]
+
+    def consumed_ids(self, query_id: str) -> set[str]:
+        """P1-3：该次检索实际交付的 id 集合（从 audit consume 行读回）。"""
+        row = self._conn.execute(
+            "SELECT detail FROM audit WHERE action='consume' "
+            "AND json_extract(detail,'$.query_id')=? ORDER BY ts DESC LIMIT 1",
+            (str(query_id),)).fetchone()
+        if not row or not row["detail"]:
+            return set()
+        try:
+            data = json.loads(row["detail"])
+        except (json.JSONDecodeError, TypeError):
+            return set()
+        return {str(x) for x in (data.get("ids") or [])}
 
     def by_entity(self, entity: str, window: int | None = None) -> list[dict]:
         """同 entity 的条目，最近优先。
@@ -169,8 +366,9 @@ class Store:
             """INSERT INTO items (id, kind, content, structured, source_type, source_ref,
                source_trust, authority, provenance, tainted, tier, importance, importance_llm,
                confidence, created_at, last_access, access_count, decay_rate, negative, hash,
-               compiled_at, split, content_bg, valid_from, valid_to, depth)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               compiled_at, split, content_bg, valid_from, valid_to, depth,
+               slot, polarity, scope, support, version)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (item["id"], item["kind"], item["content"],
              json.dumps(item.get("structured"), ensure_ascii=False) if item.get("structured") else None,
              item["source_type"], item.get("source_ref"), item["source_trust"],
@@ -183,29 +381,32 @@ class Store:
              item.get("compiled_at") or item["created_at"], item.get("split") or "dev",
              item.get("content_bg"),
              item.get("valid_from") if item.get("valid_from") is not None else item["created_at"],
-             item.get("valid_to"), item.get("depth")),
+             item.get("valid_to"), item.get("depth"),
+             item.get("slot"), int(item.get("polarity") or 0),
+             item.get("scope") or "default", int(item.get("support") or 1),
+             int(item.get("version") or 0)),
         )
-        self._conn.commit()
+        self._commit()
 
     def touch(self, item_id: str, ts: float, importance: float) -> None:
         self._conn.execute(
             "UPDATE items SET access_count = access_count + 1, last_access = ?, "
             "importance = MAX(importance, ?) WHERE id = ?", (ts, importance, item_id)
         )
-        self._conn.commit()
+        self._commit()
 
     def invalidate(self, item_id: str, at: float, *, reason: str | None = None) -> bool:
         """把条目置为「at 之后失效」（`2501.13956` 边失效）。幂等：已失效不再改。"""
         cur = self._conn.execute(
             "UPDATE items SET valid_to = ? WHERE id = ? AND (valid_to IS NULL OR valid_to > ?)",
             (float(at), item_id, float(at)))
-        self._conn.commit()
+        self._commit()
         if cur.rowcount:
             self._conn.execute(
                 "INSERT OR IGNORE INTO audit (ts, action, target, detail) VALUES (?,?,?,?)",
                 (float(at), "invalidate", item_id,
                  json.dumps({"reason": reason or ""}, ensure_ascii=False)))
-            self._conn.commit()
+            self._commit()
         return bool(cur.rowcount)
 
     def derived_children(self, item_id: str) -> list[str]:
@@ -222,7 +423,7 @@ class Store:
         self._conn.execute(
             "INSERT OR IGNORE INTO refs (from_id, to_id, relation, valid_from) VALUES (?,?,?,?)",
             (from_id, to_id, relation, float(at)))
-        self._conn.commit()
+        self._commit()
 
     def refs_of(self, item_id: str, *, now: float | None = None,
                 ) -> list[tuple[str, str, str]]:
@@ -251,7 +452,7 @@ class Store:
             "UPDATE refs SET valid_to = ? WHERE from_id = ? AND to_id = ? AND relation = ? "
             "AND (valid_to IS NULL OR valid_to > ?)",
             (float(at), from_id, to_id, relation, float(at)))
-        self._conn.commit()
+        self._commit()
 
     def add_ref(self, from_id: str, to_id: str, relation: str,
                 weight: float | None = None) -> None:
@@ -259,7 +460,7 @@ class Store:
             "INSERT OR IGNORE INTO refs (from_id, to_id, relation, weight) VALUES (?,?,?,?)",
             (from_id, to_id, relation, float(HEBBIAN_ETA if weight is None else weight)),
         )
-        self._conn.commit()
+        self._commit()
 
     def reinforce_refs(self, ids: list[str], *, eta: float = HEBBIAN_ETA,
                        lam: float = HEBBIAN_LAMBDA, cap: float = EDGE_W_CAP) -> int:
@@ -276,7 +477,7 @@ class Store:
         cur = self._conn.execute(
             f"UPDATE refs SET weight = min(?, (1.0 - ?) * weight + ?) "
             f"WHERE from_id IN ({ph}) AND to_id IN ({ph})", params)
-        self._conn.commit()
+        self._commit()
         return int(cur.rowcount or 0)
 
     def log(self, ts: float, action: str, target: str | None, detail: dict) -> None:
@@ -284,18 +485,25 @@ class Store:
             "INSERT INTO audit (ts, action, target, detail) VALUES (?,?,?,?)",
             (ts, action, target, json.dumps(detail, ensure_ascii=False)),
         )
-        self._conn.commit()
+        self._commit()
 
     def archive(self, item_id: str, ts: float) -> None:
         """归档 = 移出可检索（tier 置 archived），记录归档时间，不物理删除。"""
         self._conn.execute("UPDATE items SET tier='archived', archived_at=? WHERE id = ?",
                            (ts, item_id))
-        self._conn.commit()
+        self._commit()
 
-    def purge(self, item_id: str) -> None:
-        """物理删除（仅限已归档条目，调用方负责判定）。"""
+    def purge(self, item_id: str, *, ts: float | None = None,
+              reason: str = "purge", detail: dict | None = None) -> None:
+        """物理删除（仅限已归档条目，调用方负责判定）。
+
+        P0-6：删除前先写墓碑，保留 id/content_hash/reason/score，便于审计与追责。
+        """
+        import time as _time
+        self.tombstone(item_id, float(ts if ts is not None else _time.time()),
+                       reason=reason, detail=detail)
         self._conn.execute("DELETE FROM items WHERE id = ? AND tier = 'archived'", (item_id,))
-        self._conn.commit()
+        self._commit()
 
     # ---- 巩固（T10）----
     def get(self, item_id: str) -> dict | None:
@@ -306,38 +514,72 @@ class Store:
     def set_authority(self, item_id: str, authority: str) -> None:
         """只升不降地合并权威（同内容被更高权威来源重写时）。"""
         self._conn.execute("UPDATE items SET authority=? WHERE id=?", (authority, item_id))
-        self._conn.commit()
+        self._commit()
 
     def set_tainted(self, item_id: str) -> None:
         """污点**一旦置位不可清除**（T39：清洗不是本系统能证明的事）。"""
         self._conn.execute("UPDATE items SET tainted=1 WHERE id=?", (item_id,))
-        self._conn.commit()
+        self._commit()
 
     def insert_chunk(self, cid: str, episode_id: str, start_ts: float,
                      end_ts: float, summary: str, *,
                      importance: float = 0.5, source_trust: float = 0.5,
-                     decay_rate: float = 0.001, tier: str = "long") -> None:
+                     decay_rate: float = 0.001, tier: str = "long",
+                     parents: list[str] | None = None, tainted: int = 0,
+                     authority: str = "unknown", provenance: dict | None = None,
+                     raw: str | None = None, valid_from: float | None = None,
+                     valid_to: float | None = None, scope: str = "default",
+                     support: int = 1) -> None:
         self._conn.execute(
             "INSERT OR IGNORE INTO chunks (id, episode_id, start_ts, end_ts, summary,"
-            " importance, source_trust, decay_rate, last_access, access_count, tier)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " importance, source_trust, decay_rate, last_access, access_count, tier,"
+            " parents, tainted, authority, provenance, raw, valid_from, valid_to, scope, support)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (cid, episode_id, start_ts, end_ts, summary,
              float(importance), float(source_trust), float(decay_rate),
-             end_ts, 0, tier))
-        self._conn.commit()
+             end_ts, 0, tier,
+             json.dumps(parents or [], ensure_ascii=False), int(tainted),
+             str(authority or "unknown"),
+             json.dumps(provenance or {}, ensure_ascii=False) if provenance else None,
+             raw, float(valid_from if valid_from is not None else end_ts),
+             None if valid_to is None else float(valid_to),
+             str(scope or "default"), int(support or 1)))
+        self._commit()
 
-    def all_chunks(self) -> list[dict]:
+    def all_chunks(self, *, as_of: float | None = None,
+                   include_invalid: bool = False,
+                   scope: str | None = None) -> list[dict]:
         """把 chunk 映射成 score_items 认得的 item 形状。
 
-        P2 §M5 ③：「summary 入 **long** 层」——所以 tier=long。
-        importance / source_trust / decay_rate 是写入时从被摘要 segment 继承的
-        （取 max），不是这里拍一个默认值。
+        P0-2：chunk 必须携带 parents/tainted/authority/provenance，否则摘要会洗白来源。
+        P0-5：`as_of` 只返回该时点已存在的 chunk（valid_from <= as_of）。
         """
-        rows = self._conn.execute("SELECT * FROM chunks").fetchall()
+        conds: list[str] = []
+        params: list = []
+        if as_of is not None and not include_invalid:
+            conds.append("valid_from <= ?")
+            conds.append("(valid_to IS NULL OR valid_to > ?)")
+            params.extend([float(as_of), float(as_of)])
+        if scope is not None:
+            conds.append("scope = ?")
+            params.append(str(scope))
+        sql = "SELECT * FROM chunks"
+        if conds:
+            sql += " WHERE " + " AND ".join(conds)
+        rows = self._conn.execute(sql, params).fetchall()
         out = []
         for r in rows:
+            try:
+                parents = json.loads(r["parents"]) if r["parents"] else []
+            except (json.JSONDecodeError, TypeError):
+                parents = []
+            try:
+                prov = json.loads(r["provenance"]) if r["provenance"] else None
+            except (json.JSONDecodeError, TypeError):
+                prov = None
             out.append({
                 "id": r["id"], "kind": "chunk", "content": r["summary"] or "",
+                "summary": r["summary"] or "",
                 "tier": r["tier"], "importance": float(r["importance"]),
                 "importance_llm": None,
                 "source_trust": float(r["source_trust"]),
@@ -346,6 +588,16 @@ class Store:
                 "last_access": float(r["last_access"] or r["end_ts"]),
                 "access_count": int(r["access_count"]),
                 "negative": 0,
+                "tainted": int(r["tainted"] or 0),
+                "authority": str(r["authority"] or "unknown"),
+                "provenance": prov or {"parents": parents, "kind": "chunk"},
+                "parents": parents,
+                "valid_from": float(r["valid_from"] or r["end_ts"]),
+                "valid_to": None if r["valid_to"] is None else float(r["valid_to"]),
+                "scope": str(r["scope"] or "default"),
+                "support": int(r["support"] or 1),
+                "raw": r["raw"] or "",
+                "level": "chunk",
             })
         return out
 

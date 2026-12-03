@@ -63,12 +63,16 @@ TOOLS = [
                 "importance": {"type": "number", "minimum": 0, "maximum": 1},
                 "structured": {"type": "object"},
                 "split": {"type": "string", "enum": ["dev", "val", "heldout"]},
+                "slot": {"type": "string"},
+                "scope": {"type": "string", "default": "default"},
+                "support": {"type": "integer", "minimum": 1},
+                "polarity": {"type": "integer", "enum": [-1, 0, 1]},
             },
         },
     },
     {
         "name": "memory_query",
-        "description": "检索记忆，返回命中条目与分数分解（relevance/recency/importance）。",
+        "description": "检索记忆，返回命中条目与分数分解（relevance/recency/importance）。safe 默认 true：污点/未知权威不会进入上下文，只留在审计面。",
         "inputSchema": {
             "type": "object",
             "required": ["q"],
@@ -81,6 +85,27 @@ TOOLS = [
                 "as_of": {"type": "number"},
                 "include_invalid": {"type": "boolean", "default": False},
                 "expand": {"type": "integer", "minimum": 0, "default": 0},
+                "safe": {"type": "boolean", "default": True},
+                "scope": {"type": "string"},
+                "unit": {"type": "string", "enum": ["item", "segment", "raw", "chunk"],
+                         "default": "item"},
+                "fusion": {"type": "string", "enum": ["rrf"]},
+                "negative_only": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "memory_query_ex",
+        "description": "检索并返回隔离面：hits / quarantine / negative_evidence / vetoed / query_id。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["q"],
+            "properties": {
+                "q": {"type": "string"},
+                "k": {"type": "integer", "minimum": 1, "maximum": 50, "default": 8},
+                "safe": {"type": "boolean", "default": True},
+                "scope": {"type": "string"},
+                "as_of": {"type": "number"},
             },
         },
     },
@@ -108,6 +133,29 @@ TOOLS = [
             "properties": {"since_ts": {"type": "number", "default": 0.0}},
         },
     },
+    {
+        "name": "memory_restore",
+        "description": "恢复归档/失效条目为当前有效（淘汰可逆）。",
+        "inputSchema": {
+            "type": "object", "required": ["id"],
+            "properties": {"id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "memory_purge",
+        "description": "默认只写墓碑；hard=true 才物理删除（需已归档）。",
+        "inputSchema": {
+            "type": "object", "required": ["id"],
+            "properties": {"id": {"type": "string"},
+                           "hard": {"type": "boolean", "default": False},
+                           "reason": {"type": "string"}},
+        },
+    },
+    {
+        "name": "memory_benchmark",
+        "description": "跑 P3-4 基准套件（临时库，返回 metrics/baseline/delta/checks）。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -130,6 +178,10 @@ class Server:
                 importance=args.get("importance"),
                 structured=args.get("structured"),
                 split=args.get("split"),
+                slot=args.get("slot"),
+                scope=args.get("scope"),
+                support=args.get("support"),
+                polarity=args.get("polarity"),
             )
         if name == "memory_query":
             return self.core.query(
@@ -141,6 +193,21 @@ class Server:
                 as_of=args.get("as_of"),
                 include_invalid=bool(args.get("include_invalid", False)),
                 expand=int(args.get("expand", 0)),
+                safe=bool(args.get("safe", True)),
+                scope=args.get("scope"),
+                unit=str(args.get("unit", "item")),
+                fusion=args.get("fusion"),
+                negative_only=bool(args.get("negative_only", False)),
+            )
+        if name == "memory_query_ex":
+            return self.core.query_ex(
+                q=str(args["q"]),
+                k=int(args.get("k", 8)),
+                safe=bool(args.get("safe", True)),
+                scope=args.get("scope"),
+                as_of=args.get("as_of"),
+                track=False,
+                review_budget=0,
             )
         if name == "memory_forget":
             return self.core.forget(
@@ -151,6 +218,14 @@ class Server:
             return self.core.stats()
         if name == "memory_audit":
             return self.core.audit(float(args.get("since_ts", 0.0)))
+        if name == "memory_restore":
+            return self.core.restore(str(args["id"]))
+        if name == "memory_purge":
+            return self.core.purge(str(args["id"]), hard=bool(args.get("hard", False)),
+                                   reason=str(args.get("reason", "")))
+        if name == "memory_benchmark":
+            from .eval import run_memory_benchmark
+            return run_memory_benchmark()
         raise ValueError(f"unknown tool: {name}")
 
 

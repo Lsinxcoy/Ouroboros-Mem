@@ -1,5 +1,7 @@
 # Ouroboros Mem
 
+> P0–P3 强化已落地，逐项状态/代码入口/验收见 `docs/P0_P3_LANDING.md`；P4 按裁定暂不做。
+
 Ouroboros 的**独立记忆核心**：写入治理、冲突/去重、权威/污点、检索排序、巩固/遗忘/反思、审计。
 
 零第三方依赖（Python 3.11 stdlib + sqlite3），可作为 MCP stdio server 被任意 agent 调用。

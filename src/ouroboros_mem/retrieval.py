@@ -171,3 +171,69 @@ def score_items(query: str, items: list[dict], *, now: float,
     out.sort(key=lambda h: (h["breakdown"]["violation"] is not None,
                             -h["score"], h["item"]["id"]))
     return out
+
+
+
+def rrf_fuse(rankings: list[list[str]], *, k: int = 60) -> dict[str, float]:
+    """Reciprocal Rank Fusion（P1-1，`2606.06473`）。
+
+    按**名次**融合，不把量纲不同的分数相加：score(id) = Σ 1/(k + rank)。
+    `rankings` 是若干条已排序的 id 列表；同 id 在不同通道的名次都计分。
+    """
+    out: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, iid in enumerate(ranking, start=1):
+            out[str(iid)] = out.get(str(iid), 0.0) + 1.0 / (float(k) + rank)
+    return out
+
+
+def unit_rows(rows: list[dict], unit: str) -> list[dict]:
+    """检索单元粒度（P1-2，`2611.21478`：单元粒度影响 R@1 而不只是 R@10）。
+
+    - `item`：原样；
+    - `segment`：按 structured.segment（或 entity）聚合成一段，内容拼接；
+    - `raw`：chunk 的 raw 原文作为独立候选（保真通道）；
+    - `chunk`：只保留 chunk 行。
+    这是**检索期**选择，不改变存储粒度。
+    """
+    if unit in ("item", "auto", ""):
+        return rows
+    if unit == "chunk":
+        return [r for r in rows if r.get("kind") == "chunk"]
+    if unit == "raw":
+        out = []
+        for r in rows:
+            if r.get("kind") == "chunk" and r.get("raw"):
+                clone = dict(r)
+                clone.update({"id": f"R-{r['id']}", "kind": "raw",
+                              "content": r["raw"], "level": "raw"})
+                out.append(clone)
+        return out
+    if unit == "segment":
+        groups: dict[str, list[dict]] = {}
+        for r in rows:
+            key = str((r.get("structured") or {}).get("segment")
+                      or (r.get("structured") or {}).get("entity") or r.get("id"))
+            groups.setdefault(key, []).append(r)
+        out = []
+        for key, members in groups.items():
+            if len(members) == 1:
+                out.append(members[0])
+                continue
+            first = dict(members[0])
+            first.update({
+                "id": f"S-{key}",
+                "content": "。".join(str(m.get("content") or "") for m in members),
+                "importance": max(float(m.get("importance") or 0) for m in members),
+                "source_trust": max(float(m.get("source_trust") or 0) for m in members),
+                "created_at": max(float(m.get("created_at") or 0) for m in members),
+                "access_count": sum(int(m.get("access_count") or 0) for m in members),
+                "tainted": max(int(m.get("tainted") or 0) for m in members),
+                "authority": min((str(m.get("authority") or "unknown") for m in members),
+                                 key=lambda a: {"unknown": 0, "inferred": 1,
+                                                "tool": 2, "direct": 3}.get(a, 0)),
+                "members": [m["id"] for m in members], "kind": "segment",
+            })
+            out.append(first)
+        return out
+    raise ValueError(f"unknown retrieval unit: {unit}")
