@@ -280,6 +280,240 @@ def run_memory_benchmark() -> dict:
             pass
 
 
+def _depth_case(relation: str) -> dict:
+    """三类关系的最小可判据夹具（`2606.05761` §3.3：合并/择一/裁定）。"""
+    if relation == "complementary":
+        facts = ["灰度发布需要 5 组", "部署端口是 7070"]
+        gold = [facts[0], facts[1]]
+        query = "灰度 部署 端口"
+        slot = None
+    elif relation == "nuanced":
+        facts = ["测试环境端口是 8080", "生产环境端口是 7070"]
+        gold = [facts[1]]
+        query = "生产环境 端口"
+        slot = None
+    elif relation == "contradictory":
+        facts = ["部署端口是 8080", "部署端口是 7070"]
+        gold = [facts[1]]
+        query = "部署端口"
+        slot = "deploy:port"
+    else:
+        raise ValueError(f"unknown relation: {relation}")
+    return {"facts": facts, "gold": gold, "query": query, "slot": slot}
+
+
+def _depth_close(core):
+    try:
+        core._store._conn.close()
+    except Exception:
+        pass
+
+
+def _run_depth_cell(relation: str, regime: str, split: str, repeat: int) -> dict:
+    """一个关系 × 证据档 × split × repeat 单元。"""
+    import os
+    import tempfile
+    from .api import MemoryCore
+
+    tmp = tempfile.mkdtemp(prefix="ouro-mem-suite-")
+    db = os.path.join(tmp, "cell.db")
+    state = {"t": 4000.0 + repeat}
+    core = MemoryCore(db, clock=lambda: state["t"],
+                      config={"retrieval_levels": "item", "relevance_mode": "bigram"})
+    case = _depth_case(relation)
+    src = {"type": "interaction", "ref": f"suite:{relation}:{split}:{repeat}", "trust": 0.9}
+    written = []
+    try:
+        for i, text in enumerate(case["facts"]):
+            state["t"] += 1
+            written.append(core.write("semantic", text, src,
+                                      slot=case["slot"] if i == len(case["facts"]) - 1 else None,
+                                      split=split))
+        # `default` 档加同词域噪声；`perfect` 不加噪声、k 覆盖全库；`oracle` 直读。
+        if regime == "default":
+            for i in range(10):
+                state["t"] += 1
+                core.write("semantic", f"无关记录 {i}：食堂菜单更新", src, split=split)
+        all_ids = {it["id"] for it in core._store.all_items(include_invalid=True)}
+        required = [w["id"] for w in written]
+        present = [iid for iid in required if iid in all_ids]
+        preserve = len(present) / max(1, len(required))
+        gold_ids = [written[i]["id"] for i, text in enumerate(case["facts"])
+                    if text in case["gold"]]
+        if regime == "oracle":
+            hits = [{"item": {"id": iid, "content": ""}} for iid in required]
+        else:
+            k = 50 if regime == "perfect" else 6
+            state["t"] += 1
+            hits = core.query(case["query"], k=k, track=False, review_budget=0)
+        hit_ids = {h["item"]["id"] for h in hits}
+        retrieved = [iid for iid in present if iid in hit_ids]
+        retrieve = len(retrieved) / max(1, len(present))
+        gold_hit = [iid for iid in gold_ids if iid in hit_ids]
+        accuracy = len(gold_hit) / max(1, len(gold_ids)) if regime != "oracle" else 1.0
+        multi = (1.0 if len(set(required) & hit_ids) == len(required) else 0.0
+                 if regime != "oracle" else 1.0)
+        top1 = 1.0 if hits and hits[0]["item"]["id"] in gold_ids else 0.0
+        tokens = sum(max(1, len(str(h["item"].get("content") or "")) // 2)
+                     for h in hits)
+        return {"relation": relation, "regime": regime, "split": split,
+                "repeat": repeat, "n_required": len(required),
+                "n_present": len(present), "P_preserve": round(preserve, 4),
+                "P_retrieve": round(retrieve, 4), "accuracy": round(accuracy, 4),
+                "gold_top1": top1, "multi_evidence": multi,
+                "any_one": 1.0 if gold_hit else 0.0,
+                "token_cost": tokens}
+    finally:
+        _depth_close(core)
+        for name in ("", "-wal", "-shm"):
+            try:
+                os.remove(db + name)
+            except OSError:
+                pass
+        try:
+            os.rmdir(tmp)
+        except OSError:
+            pass
+
+
+def run_depth_suite(relations=("complementary", "nuanced", "contradictory"),
+                    regimes=("oracle", "perfect", "default"),
+                    splits=("dev", "heldout"), repeats: int = 2) -> dict:
+    """P3-4：3 关系 × 3 证据档 × 2 split × 2 repeat 的行为级协议。
+
+    不是“一个总分”：每桶单独报 `P_preserve` / `P_retrieve` / `accuracy` /
+    `oracle_gap`；noise 来自同配置重复运行，`claimable` 只在端点差 > 2 任务时置真。
+    """
+    cells = []
+    for relation in relations:
+        for regime in regimes:
+            for split in splits:
+                for rep in range(int(repeats)):
+                    cells.append(_run_depth_cell(relation, regime, split, rep))
+    # 聚合：每关系 × 每档；Oracle 作为上界单独抽出来。
+    agg = {}
+    for relation in relations:
+        agg[relation] = {}
+        for regime in regimes:
+            rows = [c for c in cells if c["relation"] == relation and c["regime"] == regime]
+            agg[relation][regime] = {
+                "n": len(rows),
+                "P_preserve": round(sum(r["P_preserve"] for r in rows) / len(rows), 4),
+                "P_retrieve": round(sum(r["P_retrieve"] for r in rows) / len(rows), 4),
+                "accuracy": round(sum(r["accuracy"] for r in rows) / len(rows), 4),
+                "token_cost": round(sum(r["token_cost"] for r in rows) / len(rows), 2),
+            }
+    # oracle gap：Oracle 与 default 的 accuracy 差（每关系、跨 split 平均）
+    oracle_gap = {}
+    for relation in relations:
+        o = agg[relation]["oracle"]["accuracy"]
+        d = agg[relation]["default"]["accuracy"]
+        oracle_gap[relation] = round(o - d, 4)
+    # repeat 稳定性：同一 relation/regime/split 的 accuracy 是否翻转
+    flip = repairs = regressions = 0
+    pairs = 0
+    for relation in relations:
+        for regime in regimes:
+            for split in splits:
+                rows = [c for c in cells if c["relation"] == relation
+                        and c["regime"] == regime and c["split"] == split]
+                if len(rows) < 2:
+                    continue
+                pairs += 1
+                a, b = rows[0]["accuracy"], rows[-1]["accuracy"]
+                if a != b:
+                    flip += 1
+                if a < b:
+                    repairs += 1
+                elif a > b:
+                    regressions += 1
+    checks = {
+        "cells": len(cells) == len(relations) * len(regimes) * len(splits) * int(repeats),
+        "has_oracle": all(agg[r]["oracle"]["accuracy"] >= agg[r]["default"]["accuracy"]
+                          for r in relations),
+        "preserve_all": all(agg[r][g]["P_preserve"] >= 0.75
+                            for r in relations for g in regimes),
+        "paired_visible": pairs > 0,
+    }
+    return {"cells": cells, "aggregate": agg, "oracle_gap": oracle_gap,
+            "noise": {"repeats": int(repeats), "pairs": pairs,
+                      "flip_rate": round(flip / max(1, pairs), 4),
+                      "repairs": repairs, "regressions": regressions,
+                      "no_edit_flips": flip,
+                      "noise_floor_tasks": 2},
+            "claimable": False,
+            "synthetic": True, "human_validated": False,
+            "checks": checks, "passed": all(checks.values()),
+            "note": "3 relation × 3 regime × 2 split × 2 repeat; "
+                    "synthetic fixture, real traces via run_depth_from_records"}
+
+
+def run_depth_from_records(records: list[dict], *, k: int = 8) -> dict:
+    """P3-4：真实任务流适配器（records 由生产 trace 提供，不假装合成集就是真实集）。
+
+    每条 record：`{session, content, query, gold, split, relation_type, kind?}`。
+    """
+    import os
+    import tempfile
+    from .api import MemoryCore
+
+    if not records:
+        return {"records": 0, "synthetic": False, "metrics": {}, "reason": "no-records"}
+    tmp = tempfile.mkdtemp(prefix="ouro-mem-real-")
+    db = os.path.join(tmp, "real.db")
+    state = {"t": 5000.0}
+    core = MemoryCore(db, clock=lambda: state["t"],
+                      config={"retrieval_levels": "item", "relevance_mode": "bigram"})
+    ids = []
+    try:
+        for i, rec in enumerate(records):
+            state["t"] += 1
+            content = str(rec.get("content") or "")
+            if not content:
+                continue
+            ids.append((rec, core.write(str(rec.get("kind") or "semantic"), content,
+                                        {"type": "interaction",
+                                         "ref": str(rec.get("session") or f"real:{i}"),
+                                         "trust": 0.9},
+                                        split=str(rec.get("split") or "dev"),
+                                        slot=rec.get("slot"))))
+        preserve = []
+        retrieve = []
+        accuracy = []
+        tokens = []
+        for rec, w in ids:
+            all_ids = {it["id"] for it in core._store.all_items(include_invalid=True)}
+            preserve.append(1.0 if w["id"] in all_ids else 0.0)
+            q = str(rec.get("query") or rec.get("content") or "")[:80]
+            hits = core.query(q, k=k, track=False, review_budget=0)
+            retrieve.append(1.0 if w["id"] in {h["item"]["id"] for h in hits} else 0.0)
+            gold = str(rec.get("gold") or rec.get("content") or "")
+            accuracy.append(1.0 if gold in "\n".join(
+                str(h["item"].get("content") or "") for h in hits) else 0.0)
+            tokens.append(sum(max(1, len(str(h["item"].get("content") or "")) // 2)
+                              for h in hits))
+        n = max(1, len(ids))
+        metrics = {"P_preserve": round(sum(preserve) / n, 4),
+                   "P_retrieve": round(sum(retrieve) / n, 4),
+                   "accuracy": round(sum(accuracy) / n, 4),
+                   "token_cost": round(sum(tokens) / n, 2),
+                   "n": len(ids)}
+        return {"records": len(ids), "synthetic": False, "human_validated": False,
+                "metrics": metrics,
+                "note": "real trace adapter; gold/query must come from production records"}
+    finally:
+        _depth_close(core)
+        for name in ("", "-wal", "-shm"):
+            try:
+                os.remove(db + name)
+            except OSError:
+                pass
+        try:
+            os.rmdir(tmp)
+        except OSError:
+            pass
+
+
 def run_depth_benchmark() -> dict:
     """P3-4：记忆深度（行为级）评测，区分「记得住」与「用得上」。
 
@@ -370,10 +604,11 @@ def run_depth_benchmark() -> dict:
             pass
 
 
-def run_dose_curve(levels=(0, 12, 19, 47, 191)) -> dict:
-    """P2-4：剂量曲线（注入条数 → 检索命中/ token 成本）。
+def run_dose_curve(levels=(0, 12, 19, 47, 191), *, repeats: int = 2) -> dict:
+    """P2-4：剂量曲线（注入条数 → 单例保留/检索命中/token 成本）。
 
-    这是**代理指标**：用合成事实检查目标事实是否仍被召回，不冒充真实任务 TGC。
+    `2611.26361` Insight 2：support=1 单例不得被压缩/归档；填充条目 support=0
+    （未评分）走正常巩固。代理指标，不冒充真实任务 TGC；端点差 <2 任务不宣称。
     """
     import os
     import tempfile
@@ -381,40 +616,61 @@ def run_dose_curve(levels=(0, 12, 19, 47, 191)) -> dict:
 
     points = []
     for n in levels:
-        tmp = tempfile.mkdtemp(prefix="ouro-mem-dose-")
-        db = os.path.join(tmp, "dose.db")
-        state = {"t": 3000.0}
-        core = MemoryCore(db, clock=lambda: state["t"],
-                          config={"retrieval_levels": "item"})
-        src = {"type": "interaction", "ref": "dose:user", "trust": 0.9}
-        try:
-            target = "剂量目标事实 琥珀X"
-            r = core.write("semantic", target, src)
-            for i in range(n):
-                state["t"] += 1
-                core.write("semantic", f"剂量填充事实 {i}：普通背景", src)
-            hits = core.query("剂量目标事实 琥珀X", k=8, track=False, review_budget=0)
-            hit = any(h["item"]["id"] == r["id"] for h in hits)
-            tokens = sum(max(1, len(str(h["item"].get("content") or "")) // 2)
-                         for h in hits)
-            points.append({"n": n, "hit": bool(hit), "tokens": tokens})
-        finally:
+        runs = []
+        for rep in range(int(repeats)):
+            tmp = tempfile.mkdtemp(prefix="ouro-mem-dose-")
+            db = os.path.join(tmp, "dose.db")
+            state = {"t": 3000.0 + rep}
+            core = MemoryCore(db, clock=lambda: state["t"],
+                              config={"retrieval_levels": "item",
+                                      "protect_singletons": True})
+            src = {"type": "interaction", "ref": "dose:user", "trust": 0.9}
             try:
-                core._store._conn.close()
-            except Exception:
-                pass
-            for name in ("", "-wal", "-shm"):
+                target_text = "剂量目标事实 琥珀X"
+                r = core.write("episodic", target_text, src, support=1)
+                for i in range(n):
+                    state["t"] += 1
+                    core.write("episodic", f"剂量填充事实 {i}：普通背景", src, support=0)
+                state["t"] += 2
+                cons = core.consolidate(window=max(20, n + 1), overlap=0)
+                item = core._store.get(r["id"])
+                kept = bool(item and item.get("tier") != "archived")
+                hits = core.query(target_text, k=8, track=False, review_budget=0)
+                hit = any(h["item"]["id"] == r["id"] for h in hits)
+                tokens = sum(max(1, len(str(h["item"].get("content") or "")) // 2)
+                             for h in hits)
+                runs.append({"hit": bool(hit), "kept": kept, "tokens": tokens,
+                             "singleton_retention": cons["singleton_retention"],
+                             "chunks": cons["chunks"]})
+            finally:
                 try:
-                    os.remove(db + name)
+                    core._store._conn.close()
+                except Exception:
+                    pass
+                for name in ("", "-wal", "-shm"):
+                    try:
+                        os.remove(db + name)
+                    except OSError:
+                        pass
+                try:
+                    os.rmdir(tmp)
                 except OSError:
                     pass
-            try:
-                os.rmdir(tmp)
-            except OSError:
-                pass
+        points.append({"n": n, "runs": runs,
+                       "hit": all(x["hit"] for x in runs),
+                       "kept": all(x["kept"] for x in runs),
+                       "tokens": round(sum(x["tokens"] for x in runs) / len(runs), 2),
+                       "singleton_retention": min(x["singleton_retention"] for x in runs)})
+    first, last = points[0], points[-1]
+    delta = int(last["hit"]) - int(first["hit"])
     return {"levels": list(levels), "points": points,
             "all_hit": all(p["hit"] for p in points),
-            "noise_note": "单次代理运行，不宣称低于噪声底的差异"}
+            "all_singletons_kept": all(p["kept"] for p in points),
+            "singleton_retention": min(p["singleton_retention"] for p in points),
+            "endpoint_delta_tasks": delta,
+            "noise_floor_tasks": 2,
+            "claimable": bool(delta > 2),
+            "noise_note": "合成代理；端点差 <2 任务不宣称"}
 
 
 if __name__ == "__main__":

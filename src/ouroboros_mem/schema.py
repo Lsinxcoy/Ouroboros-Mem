@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS items (
   slot           TEXT,
   polarity       INTEGER NOT NULL DEFAULT 0,
   scope          TEXT NOT NULL DEFAULT 'default',
-  support        INTEGER NOT NULL DEFAULT 1,
+  support        INTEGER NOT NULL DEFAULT 0,
   version        INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_items_hash ON items(hash);
@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS chunks (
   provenance TEXT, raw TEXT,
   valid_from REAL, valid_to REAL,
   scope TEXT NOT NULL DEFAULT 'default',
-  support INTEGER NOT NULL DEFAULT 1
+  support INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS tombstones (

@@ -2,6 +2,10 @@
 
 > 对象：`this repository` 的 3 个明确边界。
 > 口径：每条都写「论文证据 → 机制怎么落 → 代码入口 → 验收判据」；论文没给的部分标 `工程判断`，不冒充论文结论。
+>
+> **实施状态（2026-12-03）**：三个边界均已落地，全量 `125 passed`。
+> ① `support` 语义 + singleton 默认保护 + dose；② probe-gated procedure commit + violation；
+> ③ 3×3×2×2 depth suite + 真实 trace adapter。逐项见 `docs/P0_P3_LANDING.md`。
 
 ---
 

@@ -90,9 +90,9 @@ class Store:
                            ("depth", "TEXT"),
                            # P0-3：槽位（entity:attribute）与三态极性
                            ("slot", "TEXT"), ("polarity", "INTEGER NOT NULL DEFAULT 0"),
-                           # P3-2：命名空间；P2-4：support（单例长尾保护）
+                           # P3-2：命名空间；P2-4：support（0=未评分, 1=单例, >=2=复现）
                            ("scope", "TEXT NOT NULL DEFAULT 'default'"),
-                           ("support", "INTEGER NOT NULL DEFAULT 1"),
+                           ("support", "INTEGER NOT NULL DEFAULT 0"),
                            # P2-5：内容版本账本
                            ("version", "INTEGER NOT NULL DEFAULT 0")):
             if name not in cols:
@@ -118,7 +118,7 @@ class Store:
                            ("valid_from", "REAL"), ("valid_to", "REAL"),
                            # P3-2 / P2-4
                            ("scope", "TEXT NOT NULL DEFAULT 'default'"),
-                           ("support", "INTEGER NOT NULL DEFAULT 1")):
+                           ("support", "INTEGER NOT NULL DEFAULT 0")):
             if name not in ccols:
                 self._conn.execute(f"ALTER TABLE chunks ADD COLUMN {name} {decl}")
         # 老库回填：没有 valid_from 的行视为「自创建起有效」
@@ -383,7 +383,8 @@ class Store:
              item.get("valid_from") if item.get("valid_from") is not None else item["created_at"],
              item.get("valid_to"), item.get("depth"),
              item.get("slot"), int(item.get("polarity") or 0),
-             item.get("scope") or "default", int(item.get("support") or 1),
+             item.get("scope") or "default",
+             int(item["support"]) if item.get("support") is not None else 0,
              int(item.get("version") or 0)),
         )
         self._commit()
@@ -529,7 +530,7 @@ class Store:
                      authority: str = "unknown", provenance: dict | None = None,
                      raw: str | None = None, valid_from: float | None = None,
                      valid_to: float | None = None, scope: str = "default",
-                     support: int = 1) -> None:
+                     support: int = 0) -> None:
         self._conn.execute(
             "INSERT OR IGNORE INTO chunks (id, episode_id, start_ts, end_ts, summary,"
             " importance, source_trust, decay_rate, last_access, access_count, tier,"
@@ -543,7 +544,7 @@ class Store:
              json.dumps(provenance or {}, ensure_ascii=False) if provenance else None,
              raw, float(valid_from if valid_from is not None else end_ts),
              None if valid_to is None else float(valid_to),
-             str(scope or "default"), int(support or 1)))
+             str(scope or "default"), int(support or 0)))
         self._commit()
 
     def all_chunks(self, *, as_of: float | None = None,
@@ -595,7 +596,7 @@ class Store:
                 "valid_from": float(r["valid_from"] or r["end_ts"]),
                 "valid_to": None if r["valid_to"] is None else float(r["valid_to"]),
                 "scope": str(r["scope"] or "default"),
-                "support": int(r["support"] or 1),
+                "support": int(r["support"]) if r["support"] is not None else 0,
                 "raw": r["raw"] or "",
                 "level": "chunk",
             })

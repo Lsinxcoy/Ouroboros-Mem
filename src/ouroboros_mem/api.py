@@ -39,6 +39,15 @@ REFLECT_TEMPLATES = {
     "memory_conflict": "记忆冲突：{a} 与 {b} 矛盾，暂按 {prefer} 处理",
 }  # paper:2303.11366 §3
 
+# P3-1：程序记忆验证门（`2611.14326` §4.2/§4.3）。论文实测 falsification
+# failures 5.0%、regression damage 1.3%、harmful updates 3.6%；5%/2% 是
+# 工程判断（留一档余量），不是论文规定的阈值。`repeat>=2` 来自 `2611.39847` §3，
+# matched control 来自 `2611.11342` §3。
+PROCEDURE_FALSIFICATION_MAX = 0.05  # P8: E-31
+PROCEDURE_REGRESSION_MAX = 0.02     # P8: E-32
+PROCEDURE_REPEAT_MIN = 2            # P8: E-33
+PROCEDURE_VIOLATION_MAX = 3         # P8: E-34
+
 
 from .errors import InvalidPayload, OuroError, Unauthorized, UnknownKind
 
@@ -189,7 +198,11 @@ class MemoryCore:
         if slot_val:
             st["slot"] = slot_val
         scope_val = str(scope or source.get("scope") or "default")
-        support_val = max(1, int(support if support is not None else (st.get("support") or 1)))
+        # P2-4：support 语义（`2611.26361` Insight 2）：
+        #   0 = 未评分/未复现（可压缩）；1 = 明确单例（默认保护）；>=2 = 复现核心（可摘要）。
+        # 旧实现默认 1 会把所有条目当成单例，protect_singletons 一开就锁死。
+        raw_support = support if support is not None else st.get("support")
+        support_val = max(0, int(raw_support)) if raw_support is not None else 0
         polarity_val = int(polarity if polarity is not None else polarity_of(content))
         if polarity is None and polarity_val == 0:
             # P1-4：0 留给「不确定」；无极性词且无 hedge 的普通事实是 positive。
@@ -569,16 +582,21 @@ class MemoryCore:
                         conditions: str = "",
                         status: str = "draft",
                         outcome: str = "success",
-                        evidence_ids: list[str] | None = None) -> dict:
+                        evidence_ids: list[str] | None = None,
+                        verification: dict | None = None,
+                        violation_count: int = 0) -> dict:
         """P3-1：程序记忆页（`2611.04003`：巩固≠存储；成功/失败双库；验证准入）。"""
         steps = [str(s).strip() for s in (steps or []) if str(s).strip()]
         if not steps:
             raise InvalidPayload("procedure requires steps")
-        if status not in ("draft", "provisional", "confirmed", "contradicted"):
+        if status not in ("draft", "provisional", "confirmed", "contradicted", "rejected"):
             raise InvalidPayload(f"unknown procedure status: {status}")
         if outcome not in ("success", "failure"):
             raise InvalidPayload(f"unknown procedure outcome: {outcome}")
-        text = f"流程 {name}（{status}/{outcome}）：" + " -> ".join(steps)
+        verification = dict(verification or {})
+        round_no = int(verification.get("round") or 0)
+        # round 进正文，保证同一 status 的多次验证/违规记录不会因子同而合并。
+        text = f"流程 {name}（{status}/{outcome}·r{round_no}）：" + " -> ".join(steps)
         r = self.write("procedural", text, source,
                        structured={"procedure": str(name), "steps": steps,
                                    "pitfalls": list(pitfalls or []),
@@ -586,26 +604,133 @@ class MemoryCore:
                                    "conditions": str(conditions or ""),
                                    "status": status, "outcome": outcome,
                                    "evidence_ids": list(evidence_ids or []),
-                                   "risk": str(risk), "requires_approval": True},
+                                   "risk": str(risk), "requires_approval": True,
+                                   "verification": verification,
+                                   "violation_count": max(0, int(violation_count))},
                        scope=scope)
         r.update({"procedure": str(name), "steps": steps,
                   "status": status, "outcome": outcome,
-                  "requires_approval": True, "risk": str(risk)})
+                  "requires_approval": True, "risk": str(risk),
+                  "verification": verification,
+                  "violation_count": max(0, int(violation_count))})
         return r
 
-    def verify_procedure(self, name: str, *, passed: bool,
-                         heldout: bool = False, scope: str | None = None) -> dict:
-        """P3-1：draft → provisional（一次 replay）→ confirmed（heldout replay）。"""
+    def _procedure_verdict(self, probes: dict, *, repeat: int | None = None,
+                           sealed: bool | None = None,
+                           matched_control: bool | None = None) -> dict:
+        """P3-1：FGSE 三探针 + paired/no-edit 的确定性判定（不调 LLM）。"""
+        probes = dict(probes or {})
+
+        def _val(key: str, field: str) -> tuple[float, bool]:
+            raw = (probes.get(key) or {}).get(field)
+            if raw is None:
+                return 1.0, False
+            try:
+                return float(raw), True
+            except (TypeError, ValueError):
+                return 1.0, False
+
+        source_ok = bool((probes.get("source_replay") or {}).get("passed"))
+        gain = float((probes.get("near_transfer") or {}).get("gain") or 0.0)
+        fals, fals_present = _val("falsification", "failure_rate")
+        reg, reg_present = _val("regression", "damage")
+        boundary_ok = bool((probes.get("boundary_contrast") or {}).get("passed"))
+        paired = probes.get("paired") or {}
+        repairs = int(paired.get("repairs") or 0)
+        regressions = int(paired.get("regressions") or 0)
+        flips = int(paired.get("no_edit_flips") or 0)
+        reps = int(repeat if repeat is not None
+                   else probes.get("repeat") or PROCEDURE_REPEAT_MIN)
+        sealed_ok = bool(sealed if sealed is not None
+                         else probes.get("sealed") or False)
+        matched_ok = bool(matched_control if matched_control is not None
+                          else probes.get("matched_control") or False)
+        paired_ok = (repairs - flips) > regressions
+        hard_fail = ((fals_present and fals > PROCEDURE_FALSIFICATION_MAX)
+                     or (reg_present and reg > PROCEDURE_REGRESSION_MAX))
+        reasons = []
+        if not source_ok:
+            reasons.append("source-replay-failed")
+        if not fals_present:
+            reasons.append("missing-falsification-probe")
+        if not reg_present:
+            reasons.append("missing-regression-probe")
+        if hard_fail:
+            reasons.append("falsification-or-regression")
+        if gain <= 0.0:
+            reasons.append("no-near-transfer-gain")
+        if not boundary_ok:
+            reasons.append("boundary-contrast-failed")
+        if not paired_ok:
+            reasons.append("paired-repairs-not-greater")
+        if reps < PROCEDURE_REPEAT_MIN:
+            reasons.append("repeat-too-few")
+        if not sealed_ok:
+            reasons.append("not-sealed")
+        if not matched_ok:
+            reasons.append("no-matched-control")
+        gates = {"source_replay": source_ok, "near_transfer_gain": gain,
+                 "falsification_failure_rate": fals,
+                 "regression_damage": reg,
+                 "boundary_contrast": boundary_ok,
+                 "paired_ok": paired_ok, "repeat": reps,
+                 "sealed": sealed_ok, "matched_control": matched_ok,
+                 "falsification_ok": fals_present and fals <= PROCEDURE_FALSIFICATION_MAX,
+                 "regression_ok": reg_present and reg <= PROCEDURE_REGRESSION_MAX}
+        if not source_ok or hard_fail:
+            status, verified = "contradicted", False
+        elif all(gates[k] for k in ("near_transfer_gain", "boundary_contrast",
+                                    "paired_ok", "falsification_ok",
+                                    "regression_ok", "sealed", "matched_control")) \
+                and reps >= PROCEDURE_REPEAT_MIN:
+            status, verified = "confirmed", True
+        else:
+            status, verified = "provisional", True
+        return {"status": status, "verified": verified, "reasons": reasons,
+                "gates": gates}
+
+    def verify_procedure(self, name: str, *, passed: bool | None = None,
+                         heldout: bool = False, scope: str | None = None,
+                         probes: dict | None = None,
+                         repeat: int | None = None,
+                         sealed: bool | None = None,
+                         matched_control: bool | None = None) -> dict:
+        """P3-1：draft → provisional（一次 replay）→ confirmed（heldout replay）。
+
+        `probes` 存在时按 FGSE 三探针 + paired/no-edit 自动判定；`passed/heldout`
+        仅保留为旧调用兼容路径。
+        """
         proc = self.get_procedure(name, scope=scope)
         if not proc:
             return {"verified": False, "reason": "not-found"}
         status = str(proc.get("status") or "draft")
-        if not passed:
-            self._store.log(self._clock(), "procedure_verify", proc["id"],
-                            {"procedure": name, "passed": False})
-            return {"verified": False, "status": status, "reason": "failed"}
-        new_status = "confirmed" if heldout and status in ("provisional", "confirmed") else "provisional"
-        # 用一条新版本页承载状态迁移；旧页仍按 valid_to 保留历史
+        verification = dict(proc.get("verification") or {})
+        if probes is None:
+            if passed is None:
+                raise InvalidPayload("verify_procedure requires passed or probes")
+            if not passed:
+                self._store.log(self._clock(), "procedure_verify", proc["id"],
+                                {"procedure": name, "passed": False})
+                return {"verified": False, "status": status, "reason": "failed"}
+            new_status = ("confirmed" if heldout and status in ("provisional", "confirmed")
+                          else "provisional")
+            verdict = {"verified": True, "status": new_status, "reasons": [],
+                       "gates": {"heldout": bool(heldout)}}
+        else:
+            verdict = self._procedure_verdict(probes, repeat=repeat, sealed=sealed,
+                                              matched_control=matched_control)
+            new_status = verdict["status"]
+        # 用一条新版本页承载状态/探针；旧页仍按 valid_to 保留历史
+        verification.update({"round": int(verification.get("round") or 0) + 1,
+                             "probes": probes, "verdict": verdict["status"],
+                             "reasons": verdict.get("reasons") or [],
+                             "gates": verdict.get("gates") or {},
+                             "repeat": int(repeat if repeat is not None
+                                           else (probes or {}).get("repeat") or 1),
+                             "sealed": bool(sealed if sealed is not None
+                                            else (probes or {}).get("sealed") or False),
+                             "matched_control": bool(matched_control if matched_control is not None
+                                                     else (probes or {}).get("matched_control") or False)})
         steps = proc.get("steps") or []
         r = self.write_procedure(name, steps, {"type": "operator", "trust": 0.9,
                                                "ref": "procedure_verify"},
@@ -615,12 +740,21 @@ class MemoryCore:
                                  pitfalls=proc.get("pitfalls") or [],
                                  checks=proc.get("checks") or [],
                                  conditions=proc.get("conditions") or "",
-                                 evidence_ids=proc.get("evidence_ids") or [])
+                                 evidence_ids=proc.get("evidence_ids") or [],
+                                 verification=verification,
+                                 violation_count=int(proc.get("violation_count") or 0))
         self._store.set_valid_to(proc["id"], self._clock())
         self._store.add_version(r["id"], 0, r.get("content"), self._clock(),
                                 "verify", [proc["id"]])
-        return {"verified": True, "status": new_status, "id": r["id"],
-                "previous": proc["id"]}
+        self._store.log(self._clock(), "procedure_verify", proc["id"],
+                        {"procedure": name, "status": new_status,
+                         "verified": bool(verdict.get("verified")),
+                         "reasons": verdict.get("reasons") or []})
+        return {"verified": bool(verdict.get("verified")), "status": new_status,
+                "reasons": verdict.get("reasons") or [],
+                "gates": verdict.get("gates") or {},
+                "id": r["id"], "previous": proc["id"],
+                "verification": verification}
 
     def get_procedure(self, name: str, *, scope: str | None = None) -> dict | None:
         for it in reversed(self._store.all_items(include_metric=True)):
@@ -641,6 +775,8 @@ class MemoryCore:
                     "evidence_ids": st.get("evidence_ids") or [],
                     "risk": st.get("risk") or "high",
                     "requires_approval": bool(st.get("requires_approval", True)),
+                    "verification": st.get("verification") or {},
+                    "violation_count": int(st.get("violation_count") or 0),
                     "scope": it.get("scope") or "default",
                     "valid_to": it.get("valid_to")}
         return None
@@ -655,6 +791,10 @@ class MemoryCore:
                 continue
             out.append({"id": it["id"], "procedure": st.get("procedure"),
                         "steps": st.get("steps") or [], "risk": st.get("risk") or "high",
+                        "status": st.get("status") or "draft",
+                        "outcome": st.get("outcome") or "success",
+                        "verification": st.get("verification") or {},
+                        "violation_count": int(st.get("violation_count") or 0),
                         "requires_approval": bool(st.get("requires_approval", True)),
                         "scope": it.get("scope") or "default"})
         return out
@@ -665,13 +805,52 @@ class MemoryCore:
         proc = self.get_procedure(name, scope=scope)
         if not proc:
             return {"applied": False, "reason": "not-found", "procedure": name}
+        if str(proc.get("status") or "draft") in ("contradicted", "rejected"):
+            return {"applied": False, "reason": "contradicted",
+                    "procedure": name, "status": proc.get("status")}
+        if int(proc.get("violation_count") or 0) >= PROCEDURE_VIOLATION_MAX:
+            return {"applied": False, "reason": "violation_limit",
+                    "procedure": name,
+                    "violation_count": int(proc.get("violation_count") or 0)}
         if proc["requires_approval"] and not approved:
             return {"applied": False, "reason": "needs_approval",
                     "procedure": name, "steps": proc["steps"],
                     "risk": proc["risk"]}
         self._store.log(self._clock(), "procedure_apply", proc["id"],
-                        {"procedure": name, "approved": bool(approved)})
+                        {"procedure": name, "approved": bool(approved),
+                         "violation_count": int(proc.get("violation_count") or 0)})
         return {"applied": True, "procedure": name, "steps": proc["steps"]}
+
+    def record_procedure_violation(self, name: str, *, delta: int = 1,
+                                   scope: str | None = None) -> dict:
+        """P3-1 / `2611.14326` §4.3：运行时违规计数；超阈值后 apply 拒绝。"""
+        proc = self.get_procedure(name, scope=scope)
+        if not proc:
+            return {"recorded": False, "reason": "not-found", "procedure": name}
+        delta = max(1, int(delta))
+        new_count = int(proc.get("violation_count") or 0) + delta
+        verification = dict(proc.get("verification") or {})
+        verification.update({"round": int(verification.get("round") or 0) + 1,
+                             "violations": new_count})
+        r = self.write_procedure(name, proc.get("steps") or [],
+                                 {"type": "operator", "trust": 0.9,
+                                  "ref": "procedure_violation"},
+                                 scope=proc.get("scope") or "default",
+                                 risk=proc.get("risk") or "high",
+                                 status=proc.get("status") or "draft",
+                                 outcome=proc.get("outcome") or "success",
+                                 pitfalls=proc.get("pitfalls") or [],
+                                 checks=proc.get("checks") or [],
+                                 conditions=proc.get("conditions") or "",
+                                 evidence_ids=proc.get("evidence_ids") or [],
+                                 verification=verification,
+                                 violation_count=new_count)
+        self._store.set_valid_to(proc["id"], self._clock())
+        self._store.add_version(r["id"], 0, r.get("content"), self._clock(),
+                                "violation", [proc["id"]])
+        return {"recorded": True, "procedure": name, "violation_count": new_count,
+                "threshold": PROCEDURE_VIOLATION_MAX, "id": r["id"],
+                "previous": proc["id"]}
 
     # --------------------------------------------------------------- 复核队列
     def _enqueue_rank_critical(self, hits: list[dict], budget: int = 3) -> list[str]:
@@ -1411,8 +1590,12 @@ class MemoryCore:
         purged: list[str] = []
 
         if policy == "retention":
+            protect_singletons = bool(self._slot("protect_singletons", True))
             for it in self._store.all_items():
                 if it["tier"] == "archived":
+                    continue
+                # P2-4：`2611.26361` Insight 2 —— 单例不归档，避免长尾被保留度曲线吃掉。
+                if protect_singletons and int(it.get("support") or 0) == 1:
                     continue
                 age = now - it["created_at"]
                 ret = self.retention_of(it, now=now)
@@ -1426,9 +1609,14 @@ class MemoryCore:
                         archived.append(it["id"])
         elif policy == "selective":
             # `2604.20300` §3.3：四维打分 + 容量约束（保留分最高的 capacity_ratio）
+            protect_singletons = bool(self._slot("protect_singletons", True))
             rows = [it for it in self._store.all_items()
                     if it["tier"] != "archived" and it["kind"] != "metric"]
-            scored = [(it, forgetting_score(it, now=now)) for it in rows]
+            eligible = [it for it in rows
+                        if not (protect_singletons
+                                and int(it.get("support") or 0) == 1
+                                and not int(it.get("tainted") or 0))]
+            scored = [(it, forgetting_score(it, now=now)) for it in eligible]
             hard = [it["id"] for it, sc in scored if sc["hard_delete"]]
             soft = sorted([(it["id"], sc) for it, sc in scored if not sc["hard_delete"]],
                           key=lambda x: x[1]["total"])
@@ -1492,28 +1680,43 @@ class MemoryCore:
         orig_total = sum_total = 0
         key_total = key_kept = 0
         archived = 0
+        singleton_kept = singleton_total = 0
+        protect_singletons = bool(self._slot("protect_singletons", True))
         now = self._clock()
         for _idx, seg in window_chunks(items, window=window, overlap=overlap):
             start_ts = float(seg[0]["created_at"])
             end_ts = float(seg[-1]["created_at"])
             if self._store.chunk_exists(ep, start_ts):
                 continue
-            orig = sum(len(it["content"]) for it in seg)
-            summary = summarize(seg, max(1, orig // 3))
-            # P2-4：显式受保护的长尾（support=1 且 structured.protected）不压缩。
-            protected = [it for it in seg
-                         if bool((it.get("structured") or {}).get("protected"))]
-            if protected:
-                extra = "。".join(it["content"] for it in protected)
+            # P2-4：`2611.26361` Insight 2「Do not compress」——
+            # support=1 单例是边际收益来源，不能进摘要、不能归档。
+            # 显式 structured.protected 仍按旧约定写进摘要（调用方声明“必须保留文本”）。
+            explicit_protected = {it["id"] for it in seg
+                                  if bool((it.get("structured") or {}).get("protected"))}
+            singleton_ids = {it["id"] for it in seg
+                             if protect_singletons
+                             and int(it.get("support") or 0) == 1
+                             and it["id"] not in explicit_protected}
+            singleton_total += len(singleton_ids)
+            summary_items = [it for it in seg if it["id"] not in singleton_ids]
+            if not summary_items:
+                # 全段都是单例：不压缩，原文保持 live（只记 retention 收据）。
+                singleton_kept += len(singleton_ids)
+                continue
+            orig = sum(len(it["content"]) for it in summary_items)
+            summary = summarize(summary_items, max(1, orig // 3))
+            if explicit_protected:
+                extra = "。".join(it["content"] for it in seg
+                                  if it["id"] in explicit_protected)
                 if extra and extra not in summary:
                     summary = (summary + "。" + extra).strip("。")
-            keys = [it for it in seg if is_key(it["content"])]
+            keys = [it for it in summary_items if is_key(it["content"])]
             key_total += len(keys)
             key_kept += sum(1 for it in keys if it["content"] in summary)
             # 摘要继承被摘要条目的最高重要度/可信度/衰减 —— 不是拍默认分。
-            imp = max(float(it["importance"]) for it in seg)
-            trust = max(float(it["source_trust"]) for it in seg)
-            decay = min(float(it["decay_rate"]) for it in seg)
+            imp = max(float(it["importance"]) for it in summary_items)
+            trust = max(float(it["source_trust"]) for it in summary_items)
+            decay = min(float(it["decay_rate"]) for it in summary_items)
             # P0-2：来源链/污点/权威必须继承；任何一项都不能被摘要洗白。
             parents = [it["id"] for it in seg]
             tainted = max(int(it.get("tainted") or 0) for it in seg)
@@ -1531,9 +1734,10 @@ class MemoryCore:
                                      authority=authority,
                                      provenance={"kind": "consolidation",
                                                  "episode": ep,
-                                                 "parents": parents},
+                                                 "parents": parents,
+                                                 "singletons": sorted(singleton_ids)},
                                      raw=raw, valid_from=now, scope=scope,
-                                     support=len(seg))
+                                     support=len(summary_items))
             for pid in parents:
                 self._store.add_ref(cid, pid, "derived_from")
             # P2-5：摘要版本入账（v1 相对原文的漂移可算）
@@ -1549,9 +1753,12 @@ class MemoryCore:
             # 「forget 归档」共用同一套判据 —— 否则同一个 tier 会有两个不同的
             # 归档标准，P2 §M4/M5 的两段式遗忘会在执行上互相打架。
             for it in seg:
+                if it["id"] in singleton_ids:
+                    singleton_kept += 1
+                    continue
                 if it.get("tier") == "archived":
                     continue
-                if bool((it.get("structured") or {}).get("protected")):
+                if it["id"] in explicit_protected:
                     continue
                 age = now - float(it["created_at"])
                 ret = self.retention_of(it, now=now)
@@ -1561,16 +1768,24 @@ class MemoryCore:
                     self._store.archive(it["id"], now)
                     archived += 1
 
-        ratio = round(orig_total / max(1, sum_total), 3)
+        ratio = round(orig_total / max(1, sum_total), 3) if n_chunks else 1.0
         retention_rate = round(key_kept / key_total, 3) if key_total else 1.0
+        singleton_retention = (round(singleton_kept / singleton_total, 3)
+                               if singleton_total else 1.0)
         self._store.log(self._clock(), "consolidate", None,
                         {"episode": ep, "chunks": n_chunks, "archived": archived,
-                         "compression_ratio": ratio, "retention": retention_rate})
+                         "compression_ratio": ratio, "retention": retention_rate,
+                         "singleton_total": singleton_total,
+                         "singleton_kept": singleton_kept,
+                         "singleton_retention": singleton_retention})
         self._emit("memory.consolidate", {"episode": ep, "chunks": n_chunks,
                                           "archived": archived,
-                                          "compression_ratio": ratio})
+                                          "compression_ratio": ratio,
+                                          "singleton_retention": singleton_retention})
         return {"chunks": n_chunks, "compression_ratio": ratio,
-                "retention": retention_rate, "archived": archived, "dropped": 0}
+                "retention": retention_rate, "archived": archived, "dropped": 0,
+                "singleton_total": singleton_total, "singleton_kept": singleton_kept,
+                "singleton_retention": singleton_retention}
 
     # -------------------------------------------------------------- reflect
     def _maybe_reflect(self, structured: dict, item_id: str, imp: float, kind: str) -> None:
