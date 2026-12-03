@@ -1,6 +1,6 @@
 # Ouroboros Mem
 
-> P0–P3 强化已落地，逐项状态/代码入口/验收见 `docs/P0_P3_LANDING.md`；P4 按裁定暂不做。
+> P0–P3 强化已落地；taxonomy axes/16 召回与 MCP `memory_recall` 已落地（见 `legacy-core notes`）。
 
 Ouroboros 的**独立记忆核心**：写入治理、冲突/去重、权威/污点、检索排序、巩固/遗忘/反思、审计。
 
