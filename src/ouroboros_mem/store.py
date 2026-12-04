@@ -19,6 +19,10 @@ class Store:
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._txn_depth = 0
+        # Hermes provider 与 MCP 可能在不同线程/进程读同一库；WAL 让读不阻塞写，
+        # busy_timeout 把短时锁等待交给 SQLite，而不是让调用方立刻收到 database is locked。
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(DDL)
         self._commit()
         self._ensure_columns()
@@ -37,6 +41,13 @@ class Store:
         if self._writer_token is not None:
             raise RuntimeError("writer token 已绑定，不能重新绑定")
         self._writer_token = token
+
+    def close(self) -> None:
+        """关闭连接；重复调用是 no-op。"""
+        if getattr(self, "_closed", False):
+            return
+        self._conn.close()
+        self._closed = True
 
     def _commit(self) -> None:
         """事务内不提交；只有最外层事务退出时才真正 commit。"""

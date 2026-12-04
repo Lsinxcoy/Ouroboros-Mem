@@ -2417,6 +2417,35 @@ class MemoryCore:
             by_tier[it["tier"]] = by_tier.get(it["tier"], 0) + 1
         return {"count": len(rows), "by_kind": by_kind, "by_tier": by_tier}
 
+    # ---------------------------------------------------------------- provider
+    def list_items(self, *, scope: str | None = None, limit: int | None = None,
+                   exclude_archived: bool = True) -> list[dict]:
+        """列出当前有效条目；供宿主 provider 构建用户画像/调试。"""
+        rows = self._store.all_items(
+            include_metric=False,
+            exclude_archived=exclude_archived,
+            as_of=self._clock(),
+        )
+        if scope is not None:
+            rows = [r for r in rows
+                    if str(r.get("scope") or "default") == str(scope)]
+        if limit is not None:
+            rows = rows[:int(limit)]
+        return rows
+
+    def find_by_content(self, content: str, *, scope: str | None = None) -> dict | None:
+        """按内容 hash 找当前条目；找不到返回 None。"""
+        row = self._store.by_hash(content_hash(content))
+        if row is None:
+            return None
+        if scope is not None and str(row.get("scope") or "default") != str(scope):
+            return None
+        return row
+
+    def close(self) -> None:
+        """关闭底层连接；重复调用是 no-op。"""
+        self._store.close()
+
     # ---------------------------------------------------------------- 内部
     def _emit(self, type_name: str, payload: dict) -> None:
         if self._sink is not None:
