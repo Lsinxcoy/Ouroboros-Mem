@@ -1,0 +1,6 @@
+name: ouroboros-mem
+version: 0.1.0
+description: Ouroboros Mem provider for Hermes (per-profile SQLite memory base)
+kind: exclusive
+config_keys:
+  - memory.ouroboros
