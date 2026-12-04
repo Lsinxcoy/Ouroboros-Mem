@@ -107,6 +107,93 @@ class OuroborosMemoryProvider:
         from agent.memory_provider import RecallStatus
         return RecallStatus(provider_label="Ouroboros Mem", count=int(count), glyph="🧠")
 
+    def sync_turn(self, user_content: str, assistant_content: str, *,
+                  session_id: str = "", messages=None, turn_author=None) -> None:
+        core = getattr(self, "_core", None)
+        if core is None or not getattr(self, "_primary", False):
+            return
+        session = str(session_id or self._session_id or "")
+        for role, text in (("user", user_content), ("assistant", assistant_content)):
+            text = str(text or "").strip()
+            if not text:
+                continue
+            try:
+                core.write(
+                    "episodic",
+                    text,
+                    source={
+                        "type": "interaction",
+                        "trust": 0.9,
+                        "session": session,
+                        "tool": "hermes",
+                    },
+                    structured={"session": session, "role": role},
+                )
+            except Exception as exc:  # noqa: BLE001 — turn writes must not break Hermes
+                logger.debug("ouroboros sync_turn write failed: %s", exc)
+
+    def on_memory_write(self, action: str, target: str, content: str,
+                        metadata=None) -> None:
+        core = getattr(self, "_core", None)
+        if core is None or not getattr(self, "_primary", False):
+            return
+        action = str(action or "").strip().lower()
+        scope = "user" if str(target or "") == "user" else "default"
+        source = {
+            "type": "hermes_memory_tool",
+            "trust": 0.9,
+            "session": self._session_id,
+            "tool": "memory",
+            "scope": scope,
+        }
+        structured = {"hermes_target": str(target or "memory")}
+        try:
+            if action in ("add", "replace"):
+                if action == "replace":
+                    previous = str((metadata or {}).get("previous_content") or "")
+                    if previous:
+                        old = core.find_by_content(previous, scope=scope)
+                        if old is not None:
+                            core.invalidate(
+                                old["id"], reason="hermes-memory-replace",
+                                by="hermes", cascade=False,
+                            )
+                        else:
+                            logger.debug("ouroboros replace old content not found")
+                core.write(
+                    "semantic", str(content or ""), source=source,
+                    scope=scope, structured=structured,
+                )
+            elif action == "remove":
+                previous = str((metadata or {}).get("previous_content") or content or "")
+                if previous:
+                    old = core.find_by_content(previous, scope=scope)
+                    if old is not None:
+                        core.invalidate(
+                            old["id"], reason="hermes-memory-remove",
+                            by="hermes", cascade=False,
+                        )
+                    else:
+                        logger.debug("ouroboros remove old content not found")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("ouroboros on_memory_write failed: %s", exc)
+
+    def on_session_end(self, messages) -> None:
+        core = getattr(self, "_core", None)
+        if core is None or not getattr(self, "_primary", False):
+            return
+        try:
+            core.consolidate(self._session_id or "default")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("ouroboros consolidate failed: %s", exc)
+
+    def on_session_switch(self, new_session_id: str, *, parent_session_id: str = "",
+                          reset: bool = False, rewound: bool = False, **kwargs) -> None:
+        self._session_id = str(new_session_id or self._session_id or "")
+
+    def on_pre_compress(self, messages) -> str:
+        return ""
+
 
 def register(ctx) -> None:
     ctx.register_memory_provider(OuroborosMemoryProvider())
