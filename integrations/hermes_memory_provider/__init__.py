@@ -99,12 +99,11 @@ class OuroborosMemoryProvider:
             },
             {
                 "name": "ouro_memory_forget",
-                "description": "Invalidate one memory by id (soft delete by default).",
+                "description": "Invalidate one memory by id (soft delete).",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "memory_id": {"type": "string"},
-                        "hard": {"type": "boolean"},
                     },
                     "required": ["memory_id"],
                 },
@@ -158,8 +157,7 @@ class OuroborosMemoryProvider:
                     by="hermes", cascade=False,
                 )
                 return json.dumps(
-                    {"invalidated": result.get("invalidated", []),
-                     "hard": bool(args.get("hard", False))},
+                    {"invalidated": result.get("invalidated", [])},
                     ensure_ascii=False, default=str,
                 )
             if tool_name == "ouro_memory_stats":
@@ -218,13 +216,14 @@ class OuroborosMemoryProvider:
             text = str(text or "").strip()
             if not text:
                 continue
+            source_type = "interaction" if role == "user" else "model"
             try:
                 core.write(
                     "episodic",
                     text,
                     source={
-                        "type": "interaction",
-                        "trust": 0.9,
+                        "type": source_type,
+                        "trust": 0.9 if role == "user" else 0.7,
                         "session": session,
                         "tool": "hermes",
                     },
@@ -312,7 +311,7 @@ class OuroborosMemoryProvider:
         try:
             core.write(
                 "episodic", text,
-                source={"type": "interaction", "trust": 0.8,
+                source={"type": "model", "trust": 0.8,
                         "session": child_session_id or self._session_id,
                         "tool": "hermes_delegation"},
                 structured={"role": "delegation", "child_session_id": child_session_id},

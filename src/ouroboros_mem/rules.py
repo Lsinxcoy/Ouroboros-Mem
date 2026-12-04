@@ -244,7 +244,7 @@ AUTHORITY_RANK = {"unknown": 0, "inferred": 1, "tool": 2, "direct": 3}  # P8: M-
 AUTHORITY_BY_RANK = {v: k for k, v in AUTHORITY_RANK.items()}
 _DIRECT_TYPES = {"user", "human", "operator", "owner", "direct", "interaction", "chat"}
 _TOOL_TYPES = {"tool", "env", "environment", "file", "code", "test", "sandbox",
-               "measure", "hermes_legacy"}
+               "measure", "hermes_legacy", "hermes_memory_tool"}
 _INFERRED_TYPES = {"model", "llm", "inference", "reflection", "genesis", "evolution",
                    "agent", "self", "derived", "web", "document", "external", "tentacle"}
 

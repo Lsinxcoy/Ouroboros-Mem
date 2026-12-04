@@ -30,18 +30,25 @@ def test_sync_turn_writes_episodic_and_prefetches(tmp_path):
 def test_memory_tool_add_replace_remove(tmp_path):
     provider = _provider(tmp_path / "home")
 
+    provider.on_memory_write("add", "user", "hermes-user-token 18081")
+    assert any(r["content"] == "hermes-user-token 18081"
+               for r in provider._core.list_items(scope="user"))
+    assert "18081" in provider.prefetch("18081")
+
     provider.on_memory_write("add", "user", "偏好 X")
     assert any(r["content"] == "偏好 X" for r in provider._core.list_items(scope="user"))
 
     provider.on_memory_write(
         "replace", "user", "偏好 Y", {"previous_content": "偏好 X"}
     )
-    assert [r["content"] for r in provider._core.list_items(scope="user")] == ["偏好 Y"]
+    contents = [r["content"] for r in provider._core.list_items(scope="user")]
+    assert "偏好 X" not in contents and "偏好 Y" in contents
 
     provider.on_memory_write(
         "remove", "user", "偏好 Y", {"previous_content": "偏好 Y"}
     )
-    assert provider._core.list_items(scope="user") == []
+    contents = [r["content"] for r in provider._core.list_items(scope="user")]
+    assert "偏好 Y" not in contents
 
 
 def test_non_primary_context_does_not_write(tmp_path):
