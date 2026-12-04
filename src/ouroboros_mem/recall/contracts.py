@@ -21,6 +21,7 @@ class RecallRequest:
     track: bool = False
     goal: str | None = None
     session: str | None = None
+    scope: str | None = None
     working_state: dict | None = None
     budget: int = 32
     extras: dict = field(default_factory=dict)

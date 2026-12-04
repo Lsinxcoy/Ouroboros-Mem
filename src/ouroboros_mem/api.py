@@ -1111,6 +1111,7 @@ class MemoryCore:
             track=bool(extras.pop("track", False)),
             goal=extras.pop("goal", None),
             session=extras.pop("session", None),
+            scope=extras.pop("scope", None),
             working_state=extras.pop("working_state", None),
             budget=int(extras.pop("budget", 32)),
             extras=extras,

@@ -26,6 +26,9 @@ def rows_for(core, req) -> list[dict]:
                 rows = [r for r in rows if str(r.get(key)) == str(want)]
     if f.get("min_importance") is not None:
         rows = [r for r in rows if float(r.get("importance") or 0.0) >= float(f["min_importance"])]
+    if req.scope is not None:
+        rows = [r for r in rows
+                if str(r.get("scope") or "default") == str(req.scope)]
     if req.safe:
         rows = [r for r in rows
                 if not int(r.get("tainted") or 0)
