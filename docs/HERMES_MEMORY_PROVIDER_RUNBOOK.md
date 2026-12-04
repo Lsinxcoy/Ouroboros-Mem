@@ -109,3 +109,23 @@ memory:
 | `database is locked` | 确认 MCP 没有同时打开可写 DB；provider 是唯一写者 |
 | 召回为空 | 先 `ouro_memory_stats`；检查迁移 `parsed`/`written`；检查 query 是否 trivial |
 | 记忆串 profile | 检查是否误用模块级 core；每个 profile 应使用 `<hermes_home>/memories/ouroboros_mem.db` |
+
+## 8. 生产观测
+
+provider 在 `<hermes_home>/memories/ouroboros_mem_metrics.jsonl` 追加不包含原文的 JSONL 事件
+（`prefetch` / `sync_turn` / `memory_write`）。查询只记录长度与 SHA-256 指纹，不记录原用户
+文本、助手文本或召回内容。可用 `OURO_MEM_METRICS` 覆盖路径。
+
+```bash
+$HERMES_HOME/hermes-agent/venv/Scripts/python.exe \
+  scripts/provider_observability.py --days 7
+```
+
+报告字段：
+
+- `prefetch`: 次数、命中/空/跳过/失败、fail-open、命中率、注入字符、p50/p95 延迟
+- `sync_turn`: 写入条数、失败数、每轮写入字符；用于观察写放大
+- `memory_write`: 工具写/删次数
+- `db`: 主库、WAL、SHM 字节数与 `items` 行数
+
+推荐观察窗口至少 7 天；同时记录 `db.rows` 和 `db.bytes` 的趋势，而不只看单次值。
