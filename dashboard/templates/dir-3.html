@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ouroboros Memory Ledger</title>
+<style>
+  :root{
+    --bg:#b7cfe8;
+    --paper:#eff4fa;
+    --ink:#12233d;
+    --muted:#344a62;
+    --faint:#425a70;
+    --rule:#b8c7d8;
+    --rule-dark:#7d93aa;
+    --red:#c04432;
+    --teal:#1d5a8a;
+    --gold:#b06f2f;
+    --mono:"Cascadia Mono","Consolas","SFMono-Regular",monospace;
+    --body:"Aptos","Microsoft YaHei","PingFang SC",sans-serif;
+    --display:"Bahnschrift Condensed","Arial Narrow","Aptos Display","Microsoft YaHei",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 var(--body);letter-spacing:.005em}
+  body:before{content:"";position:fixed;inset:0;background:linear-gradient(90deg,transparent 0,transparent calc(50% - 1px),rgba(20,40,70,.055) 50%,transparent calc(50% + 1px));pointer-events:none}
+  ::selection{background:var(--red);color:#fff}
+  button,input{font:inherit}
+  button{cursor:pointer}
+  .wrap{max-width:1500px;margin:0 auto;padding:0 30px 32px;position:relative}
+  .topline{display:flex;justify-content:space-between;gap:20px;align-items:center;border-bottom:1px solid var(--ink);padding:13px 0 9px;font:12px/1.4 var(--mono);color:var(--muted);letter-spacing:.04em}
+  .topline .mid{color:var(--red);letter-spacing:.12em}
+  .topline .right{display:flex;gap:18px}
+  .masthead{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:34px;align-items:end;padding:25px 30px 20px;margin:0 -30px;background:#173d68;color:#f4f7fb}
+  .kicker{font:12px/1.4 var(--mono);letter-spacing:.1em;color:#e0b36f;margin-bottom:10px}
+  h1{font:500 clamp(46px,6vw,88px)/.93 var(--display);letter-spacing:-.045em;margin:0 0 14px;text-transform:uppercase;color:#f4f7fb}
+  h1 span{color:#a8c9e9}
+  .lede{max-width:700px;color:#cad7e6;font-size:14px;line-height:1.75;margin:0}
+  .lede b{color:#fff;font-weight:600}
+  .big-index{border-left:1px solid #7590ad;padding-left:20px}
+  .big-index .top{font:12px/1.4 var(--mono);color:#b8c9da;letter-spacing:.08em}
+  .big-index .num{font:500 70px/.8 var(--display);letter-spacing:-.06em;line-height:1;margin:8px 0 2px;color:#f4f7fb}
+  .big-index .sub{font:12px/1.5 var(--mono);color:#b8c9da}
+  .big-index .sub b{color:#e0b36f;font-weight:400}
+  .ledger-ruler{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--ink);border-left:1px solid var(--rule);margin:0 0 18px;background:var(--rule)}
+  .ruler-cell{background:var(--paper);padding:10px 11px;min-height:58px;border-right:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+  .ruler-cell .k{font:12px/1.4 var(--mono);color:var(--faint);letter-spacing:.07em}
+  .ruler-cell .v{font:500 20px/1.1 var(--display);letter-spacing:-.01em;margin-top:4px}
+  .ruler-cell .v small{font:12px/1.4 var(--mono);color:var(--muted);font-weight:400;letter-spacing:0}
+  .controls{display:flex;justify-content:space-between;align-items:center;gap:14px;margin:0 0 10px;flex-wrap:wrap}
+  .tabs{display:flex;gap:0;flex-wrap:wrap;border:1px solid var(--rule-dark);background:var(--paper)}
+  .tab{border:0;border-right:1px solid var(--rule);background:transparent;color:var(--muted);padding:7px 11px;font:12px/1.4 var(--mono);letter-spacing:.02em}
+  .tab:last-child{border-right:0}.tab:hover{color:var(--ink);background:#e4e8e2}.tab.active{background:var(--ink);color:var(--paper)}
+  .right-controls{display:flex;gap:10px;align-items:center}
+  .search{width:230px;border:0;border-bottom:1px solid var(--ink);background:transparent;padding:7px 0;font:12px/1.4 var(--mono);color:var(--ink);outline:none}
+  .search::placeholder{color:var(--faint)}.search:focus{border-color:var(--red)}
+  .sort{border:0;background:transparent;color:var(--muted);font:12px/1.4 var(--mono);padding:7px 0;border-bottom:1px solid var(--rule-dark)}
+  .sort:hover{color:var(--red)}
+  .ledger{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:0;border-top:1px solid var(--ink);align-items:start}
+  .table-wrap{min-width:0;overflow:auto;max-height:calc(100vh - 300px);scrollbar-color:var(--rule) transparent}
+  table{width:100%;border-collapse:collapse;table-layout:fixed;background:var(--paper)}
+  thead th{position:sticky;top:0;z-index:2;background:var(--paper);border-bottom:1px solid var(--ink);text-align:left;font:12px/1.4 var(--mono);color:var(--faint);letter-spacing:.07em;padding:8px 8px;white-space:nowrap}
+  thead th:nth-child(1){width:34px}thead th:nth-child(2){width:94px}thead th:nth-child(3){width:84px}thead th:nth-child(4){width:86px}thead th:nth-child(5){width:78px}thead th:nth-child(6){width:46px}thead th:nth-child(7){width:auto}
+  tbody tr{cursor:pointer;border-bottom:1px solid var(--rule)}
+  tbody tr:hover{background:#edf3fa}
+  tbody tr.selected{background:#e2ebf8;box-shadow:inset 3px 0 0 var(--red)}
+  td{padding:9px 8px;vertical-align:top;font-size:14px;line-height:1.55;color:var(--muted);overflow:hidden}
+  td.num{font:12px/1.5 var(--mono);color:var(--faint)}
+  td.when{font:12px/1.5 var(--mono);color:var(--muted);white-space:nowrap}
+  td.kind{font:12px/1.5 var(--mono);color:var(--teal);white-space:nowrap}
+  td.kind.episodic{color:var(--red)}td.kind.procedural{color:var(--gold)}
+  td.auth{font:12px/1.5 var(--mono);color:var(--muted);white-space:nowrap}
+  td.imp{font:12px/1.5 var(--mono);color:var(--ink);text-align:right;padding-right:11px}
+  td.excerpt{color:#2b4058;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:12px}
+  .empty-row td{padding:22px 8px;font:12px/1.5 var(--mono);color:var(--faint)}
+  .inspector{border-left:1px solid var(--ink);background:var(--paper);min-height:420px;padding:16px 18px 22px;position:sticky;top:0;max-height:calc(100vh - 300px);overflow:auto}
+  .inspector .label{font:12px/1.4 var(--mono);color:var(--red);letter-spacing:.1em;margin-bottom:10px}
+  .inspector h2{font:500 23px/1.22 var(--display);letter-spacing:-.015em;margin:0 0 12px;overflow-wrap:anywhere}
+  .inspector .meta{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--ink);border-left:1px solid var(--rule);background:var(--rule);gap:1px;margin:0 0 14px}
+  .inspector .meta div{background:var(--paper);padding:7px 8px}
+  .inspector .meta .k{font:12px/1.4 var(--mono);color:var(--faint);letter-spacing:.03em}
+  .inspector .meta .v{font:12px/1.4 var(--mono);color:var(--ink);margin-top:2px;overflow-wrap:anywhere}
+  .inspector .content{white-space:pre-wrap;font:14px/1.75 var(--body);color:#26384f;border-top:1px solid var(--rule);padding-top:12px;max-height:calc(100vh - 570px);overflow:auto}
+  .inspector .hint{font:12px/1.5 var(--mono);color:var(--faint);border-top:1px solid var(--rule);padding-top:10px;margin-top:12px}
+  .composition{border-top:1px solid var(--ink);margin-top:18px;padding-top:12px;display:grid;grid-template-columns:160px minmax(0,1fr);gap:20px;align-items:start}
+  .composition h3{font:500 12px/1.2 var(--body);margin:0;color:var(--muted)}
+  .composition .bar{display:flex;height:10px;border:1px solid var(--ink);background:var(--paper);overflow:hidden}
+  .seg{height:100%}.seg.semantic{background:var(--teal)}.seg.episodic{background:var(--red)}.seg.invalid{background:var(--gold)}
+  .comp-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font:12px/1.4 var(--mono);color:var(--muted)}
+  .comp-legend span{display:inline-flex;align-items:center;gap:6px}.comp-legend i{width:7px;height:7px;display:inline-block}
+  .comp-legend i.semantic{background:var(--teal)}.comp-legend i.episodic{background:var(--red)}.comp-legend i.invalid{background:var(--gold)}
+  .footer{display:flex;justify-content:space-between;gap:20px;border-top:1px solid var(--rule-dark);margin-top:18px;padding-top:10px;font:12px/1.5 var(--mono);color:var(--faint);flex-wrap:wrap}
+  .footer span{min-width:0;overflow-wrap:anywhere;word-break:break-all}
+  @media(max-width:1150px){.ledger{grid-template-columns:minmax(0,1fr) 320px}.wrap{padding:0 20px 26px}.masthead{margin:0 -20px;padding-left:20px;padding-right:20px}}
+  @media(max-width:900px){
+    .masthead{grid-template-columns:1fr;gap:16px;margin:0 -20px;padding-left:20px;padding-right:20px}.big-index{border-left:0;border-top:1px solid var(--rule);padding-left:0;padding-top:12px;max-width:230px}
+    .ledger{grid-template-columns:1fr}.table-wrap{max-height:none}.inspector{position:static;border-left:0;border-top:1px solid var(--ink);max-height:none;min-height:0}
+    .inspector .content{max-height:none}.ledger-ruler{grid-template-columns:repeat(2,1fr)}
+  }
+  @media(max-width:620px){
+    .wrap{padding:0 14px 24px}.masthead{margin:0 -14px;padding:20px 14px}.topline{font-size:12px}.topline .mid{display:none}.masthead{padding-top:18px}h1{font-size:50px}
+    .right-controls{width:100%;flex-wrap:wrap}.search{width:100%;order:2}.sort{order:1}.composition{grid-template-columns:1fr;gap:8px}
+    table{table-layout:fixed;width:100%;min-width:0}td.excerpt{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+    thead th:nth-child(1){width:30px}thead th:nth-child(3){width:62px}thead th:nth-child(5){width:54px}thead th:nth-child(6){width:50px}thead th:nth-child(7){width:auto}
+    thead th:nth-child(2),thead th:nth-child(4),td.when,td.auth{display:none}
+  }
+  @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topline"><span>OUROBOROS MEM / PROVENANCE LEDGER</span><span class="mid" id="liveStatus">READ-ONLY SNAPSHOT</span><span class="right"><span id="dateLine">—</span><span>UTC+08</span></span></div>
+
+  <header class="masthead">
+    <div>
+      <div class="kicker">LEDGER 01 / SOURCE OF RECORD</div>
+      <h1>记忆<span>账本</span></h1>
+      <p class="lede">一份按写入顺序编排的底账。每一行是一条记忆：它何时写入、哪一类、什么来源、是否仍然有效。<b id="heroCount">57</b> 条记录，不删改；右侧是当前选中记录的完整原文。</p>
+    </div>
+    <div class="big-index"><div class="top">ENTRIES / 记录总数</div><div class="num" id="bigCount">57</div><div class="sub"><b id="invalidCount">3</b> invalidated · <span id="activeCount">54</span> active</div></div>
+  </header>
+
+  <div class="ledger-ruler">
+    <div class="ruler-cell"><div class="k">TEXT VOLUME</div><div class="v" id="textCount">24.8K<small> chars</small></div></div>
+    <div class="ruler-cell"><div class="k">SOURCE FAMILIES</div><div class="v" id="sourceCount">4<small> types</small></div></div>
+    <div class="ruler-cell"><div class="k">RELATIONS</div><div class="v" id="edgeCount">50<small> edges</small></div></div>
+    <div class="ruler-cell"><div class="k">VERSIONS</div><div class="v" id="versionCount">61<small> nodes</small></div></div>
+    <div class="ruler-cell"><div class="k">AUDIT</div><div class="v" id="auditCount">135<small> events</small></div></div>
+  </div>
+
+  <div class="controls">
+    <div class="tabs" id="kindTabs">
+      <button class="tab active" data-kind="all">全部 / all</button>
+      <button class="tab" data-kind="semantic">语义 / semantic</button>
+      <button class="tab" data-kind="episodic">情节 / episodic</button>
+      <button class="tab" data-kind="invalidated">失效 / invalidated</button>
+    </div>
+    <div class="right-controls">
+      <button class="sort" id="sortBtn">排序：最近写入 ↓</button>
+      <input class="search" id="search" type="search" placeholder="搜索内容 / ID / 来源…" aria-label="搜索记忆">
+    </div>
+  </div>
+
+  <section class="ledger" aria-label="记忆账本">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>#</th><th>写入时间</th><th>类别</th><th>来源</th><th>权限</th><th style="text-align:right">重要度</th><th>内容摘要</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <aside class="inspector" id="inspector">
+      <div class="label">INSPECTOR / 当前记录</div>
+      <h2 id="insTitle">选择一行</h2>
+      <div class="meta" id="insMeta"></div>
+      <div class="content" id="insContent">左侧每一条记录都可打开。点击行查看完整原文、来源与时间。</div>
+      <div class="hint">读法：时间列是写入时间，不是最后访问时间。失效记录仍保留在账本中，并在标题处标记。</div>
+    </aside>
+  </section>
+
+  <div class="composition">
+    <h3>构成 / composition</h3>
+    <div><div class="bar"><span class="seg semantic" id="segSemantic"></span><span class="seg episodic" id="segEpisodic"></span><span class="seg invalid" id="segInvalid"></span></div><div class="comp-legend"><span><i class="semantic"></i>语义 <b id="nSemantic">34</b></span><span><i class="episodic"></i>情节 <b id="nEpisodic">23</b></span><span><i class="invalid"></i>失效 <b id="nInvalid">3</b></span></div></div>
+  </div>
+  <div class="footer"><span>OUROBOROS MEMORY LEDGER / READ-ONLY SNAPSHOT</span><span id="footerPath">—</span></div>
+</div>
+
+<script>
+window.MEMORY_DATA = /*__DATA__*/;
+(function(){
+  let D=window.MEMORY_DATA, items=D.items||[];
+  const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtDate=iso=>iso?new Date(iso).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}):'—';
+  const fmtTime=iso=>iso?new Date(iso).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}):'—';
+  const fmtNum=n=>n>=1000?Math.round(n/1000)+'K':String(n);
+  const clean=s=>String(s||'').replace(/\s+/g,' ').trim();
+  const kindLabel=it=>it.kind==='semantic'?'语义':it.kind==='episodic'?'情节':it.kind;
+  const title=it=>clean(it.content).split('\n')[0].slice(0,110)||it.id;
+  function paintHeader(){
+    document.getElementById('heroCount').textContent=items.length;
+    document.getElementById('bigCount').textContent=items.length;
+    document.getElementById('invalidCount').textContent=D.db.invalidated;
+    document.getElementById('activeCount').textContent=D.db.active;
+    document.getElementById('textCount').innerHTML=fmtNum(items.reduce((a,b)=>a+(b.chars||0),0))+'<small> chars</small>';
+    document.getElementById('sourceCount').innerHTML=Object.keys(D.facets.source_type).length+'<small> types</small>';
+    document.getElementById('edgeCount').innerHTML=D.refs.length+'<small> edges</small>';
+    document.getElementById('versionCount').innerHTML=D.db.versions+'<small> nodes</small>';
+    document.getElementById('auditCount').innerHTML=D.db.audit_events+'<small> events</small>';
+    document.getElementById('dateLine').textContent='SNAPSHOT '+fmtDate(D.generated_at);
+    document.getElementById('footerPath').textContent=D.db.path;
+    const sem=D.facets.kind.semantic||0, epi=D.facets.kind.episodic||0, inv=D.db.invalidated;
+    const total=items.length||1;
+    document.getElementById('nSemantic').textContent=sem;document.getElementById('nEpisodic').textContent=epi;document.getElementById('nInvalid').textContent=inv;
+    document.getElementById('segSemantic').style.width=(sem/total*100)+'%';
+    document.getElementById('segEpisodic').style.width=(epi/total*100)+'%';
+    document.getElementById('segInvalid').style.width=(inv/total*100)+'%';
+  }
+  paintHeader();
+
+  let state={kind:'all',q:'',sort:'new'};
+  function filtered(){
+    let arr=items.filter(it=>{
+      if(state.kind==='semantic'||state.kind==='episodic') return it.kind===state.kind;
+      if(state.kind==='invalidated') return it.status==='invalidated';
+      return true;
+    });
+    if(state.q) arr=arr.filter(it=>(it.content+' '+it.id+' '+it.source_type+' '+it.authority+' '+it.network).toLowerCase().includes(state.q.toLowerCase()));
+    if(state.sort==='important') arr=[...arr].sort((a,b)=>(b.importance||0)-(a.importance||0)||new Date(b.created_at)-new Date(a.created_at));
+    return arr;
+  }
+  let selected=null;
+  function renderRows(){
+    const arr=filtered();
+    const rows=document.getElementById('rows');
+    rows.innerHTML=arr.map((it,i)=>`<tr data-id="${esc(it.id)}" class="${selected===it.id?'selected':''}">
+      <td class="num">${String(i+1).padStart(2,'0')}</td>
+      <td class="when">${fmtDate(it.created_at).slice(5)} ${fmtTime(it.created_at)}</td>
+      <td class="kind ${it.kind}">${kindLabel(it)}${it.status==='invalidated'?' · 失效':''}</td>
+      <td class="auth">${esc(it.source_type)}</td>
+      <td class="auth">${esc(it.authority)}</td>
+      <td class="imp">${(it.importance??0).toFixed(1)}</td>
+      <td class="excerpt">${esc(clean(it.content).slice(0,230))}</td>
+    </tr>`).join('')||`<tr class="empty-row"><td colspan="7">没有匹配的记录。换一个筛选或清空搜索。</td></tr>`;
+    rows.querySelectorAll('tr[data-id]').forEach(tr=>tr.addEventListener('click',()=>select(tr.dataset.id)));
+  }
+  function renderInspector(){
+    const it=items.find(i=>i.id===selected);
+    if(!it){
+      document.getElementById('insTitle').textContent='选择一行';
+      document.getElementById('insMeta').innerHTML='';
+      document.getElementById('insContent').textContent='左侧每一条记录都可打开。点击行查看完整原文、来源与时间。';
+      return;
+    }
+    document.getElementById('insTitle').textContent=title(it);
+    document.getElementById('insMeta').innerHTML=[
+      ['ID',it.id],['写入',fmtDate(it.created_at)+' '+fmtTime(it.created_at)],['类别',`${it.kind} / ${it.network}`],['来源',it.source_type],['权限',it.authority],['层级',`${it.tier} / ${it.memory_tier}`],['范围',it.scope],['状态',it.status],['重要度',it.importance],['置信度',it.confidence]
+    ].map(([k,v])=>`<div><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('');
+    document.getElementById('insContent').textContent=it.content;
+  }
+  function select(id){
+    const it=items.find(i=>i.id===id); if(!it)return;
+    selected=id; renderRows(); renderInspector();
+  }
+  function applyPayload(payload){
+    D=payload; items=D.items||[];
+    if(!items.some(i=>i.id===selected)) selected=items[0]?items[0].id:null;
+    paintHeader(); renderRows(); renderInspector();
+  }
+  document.querySelectorAll('#kindTabs .tab').forEach(b=>b.addEventListener('click',()=>{state.kind=b.dataset.kind;document.querySelectorAll('#kindTabs .tab').forEach(x=>x.classList.toggle('active',x===b));renderRows()}));
+  document.getElementById('search').addEventListener('input',e=>{state.q=e.target.value;renderRows()});
+  document.getElementById('sortBtn').addEventListener('click',e=>{state.sort=state.sort==='new'?'important':'new';e.target.textContent=state.sort==='new'?'排序：最近写入 ↓':'排序：重要度 ↓';renderRows()});
+  renderRows();
+  // select the newest entry so the inspector is useful on first open
+  if(items[0]) select(items[0].id);
+  window.MEMORY_LIVE={apply:applyPayload};
+})();
+</script>
+
+<script>
+(function(){
+  const status=document.getElementById('liveStatus');
+  const dateLine=document.getElementById('dateLine');
+  let lastRevision=window.MEMORY_DATA.revision||'';
+  if(location.protocol==='file:'){setStatus('STATIC SNAPSHOT',false);return;}
+  function setStatus(text,on){status.textContent=text;status.style.color=on?'var(--red)':'var(--faint)';}
+  async function poll(){
+    try{
+      const res=await fetch('/api/memory',{cache:'no-store'});
+      if(!res.ok) throw new Error('HTTP '+res.status);
+      const payload=await res.json();
+      const rev=payload.revision||'';
+      if(rev!==lastRevision){window.MEMORY_LIVE.apply(payload);lastRevision=rev;}
+      setStatus('LIVE · 3s',true);
+      dateLine.textContent='更新 '+new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    }catch(err){
+      setStatus('SNAPSHOT · OFFLINE',false);
+    }
+  }
+  poll();
+  setInterval(poll,3000);
+})();
+</script>
+</body>
+</html>

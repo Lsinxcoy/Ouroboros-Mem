@@ -1,0 +1,5 @@
+__pycache__/
+data.json
+design-demos/*.html
+design-demos/*.png
+design-demos/*.jpg

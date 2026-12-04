@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ouroboros Memory Index</title>
+<style>
+  :root{
+    --paper:#e7dfc8;
+    --paper-deep:#d9cfb6;
+    --card:#f4ecd9;
+    --ink:#20261f;
+    --muted:#55534a;
+    --faint:#696253;
+    --rule:#c9bca8;
+    --red:#a34634;
+    --red-dark:#793327;
+    --green:#536553;
+    --gold:#b18346;
+    --mono:"Cascadia Mono","Consolas","SFMono-Regular",monospace;
+    --body:"Aptos","Microsoft YaHei","PingFang SC",sans-serif;
+    --display:"Iowan Old Style","Songti SC","STSong","Georgia","Times New Roman",serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.65 var(--body);letter-spacing:.01em}
+  body:before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.32;background-image:radial-gradient(rgba(60,50,35,.12) .5px,transparent .5px);background-size:4px 4px;mix-blend-mode:multiply}
+  ::selection{background:var(--red);color:#fff}
+  button,input{font:inherit}
+  button{cursor:pointer}
+  .page{max-width:1420px;margin:0 auto;padding:0 34px 42px;position:relative}
+  .topline{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--ink);padding:15px 0 10px;font:12px/1.4 var(--mono);letter-spacing:.08em;color:var(--muted)}
+  .topline .center{letter-spacing:.18em}
+  .topline .right{display:flex;gap:18px;align-items:center}
+  .masthead{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(240px,.8fr);gap:38px;padding:30px 0 24px;align-items:end}
+  .brandline{display:flex;align-items:flex-start;gap:14px}
+  .stamp{width:46px;height:46px;border:1px solid var(--ink);display:grid;place-items:center;font:500 14px/1 var(--mono);letter-spacing:.05em;background:var(--card);flex:0 0 auto}
+  .brand-copy{font:12px/1.5 var(--mono);color:var(--muted);letter-spacing:.06em;padding-top:3px}
+  .brand-copy b{display:block;color:var(--ink);font:600 12px/1.4 var(--body);letter-spacing:.02em;margin-bottom:3px}
+  h1{font:400 clamp(48px,6.6vw,98px)/.86 var(--display);letter-spacing:-.055em;margin:20px 0 18px}
+  h1 span{color:var(--red)}
+  .intro{max-width:590px;color:var(--muted);font-size:14px;line-height:1.8;margin:0}
+  .intro b{color:var(--ink);font-weight:600}
+  .mast-right{border-top:1px solid var(--ink);padding-top:18px}
+  .mast-right .kicker{font:12px/1.4 var(--mono);color:var(--red);letter-spacing:.12em;margin-bottom:14px}
+  .mast-right .countline{display:flex;align-items:flex-end;gap:10px}
+  .mast-right .big{font:400 66px/.82 var(--display);letter-spacing:-.06em}
+  .mast-right .count-label{font:12px/1.4 var(--mono);color:var(--muted);padding-bottom:6px}
+  .mast-right .smallstats{display:grid;grid-template-columns:1fr 1fr;gap:1px;margin-top:20px;border:1px solid var(--rule);background:var(--rule)}
+  .mast-right .smallstats div{background:var(--card);padding:10px 11px}
+  .mast-right .smallstats .k{font:12px/1.4 var(--mono);color:var(--faint);letter-spacing:.06em}
+  .mast-right .smallstats .v{font:500 19px/1.2 var(--display);margin-top:3px}
+  .directory{border-top:3px double var(--ink);border-bottom:1px solid var(--ink);display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0;margin:0 0 24px;flex-wrap:wrap}
+  .directory .lead{font:12px/1.4 var(--mono);color:var(--muted);letter-spacing:.09em}
+  .directory .lead b{color:var(--red);font-weight:600}
+  .tabs{display:flex;gap:0;flex-wrap:wrap}
+  .tab{border:0;border-left:1px solid var(--rule);background:transparent;color:var(--muted);padding:5px 12px;font:12px/1.5 var(--mono);letter-spacing:.03em}
+  .tab:first-child{border-left:0}
+  .tab:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+  .tab.active{color:var(--red);font-weight:600}
+  .search{width:210px;border:0;border-bottom:1px solid var(--ink);background:transparent;padding:6px 2px;font:12px/1.4 var(--mono);color:var(--ink);outline:none}
+  .search::placeholder{color:var(--faint)}
+  .search:focus{border-color:var(--red)}
+  .workbench{display:grid;grid-template-columns:205px minmax(0,1fr) 210px;gap:26px;align-items:start}
+  .rail{border-right:1px solid var(--rule);padding-right:20px;position:sticky;top:18px;min-width:0}
+  .rail h2{font:500 13px/1.2 var(--body);margin:0 0 12px}
+  .rail .nav{display:flex;flex-direction:column;gap:0;width:100%;min-width:0}
+  .rail .nav button{text-align:left;display:flex;justify-content:space-between;gap:10px;border:0;border-bottom:1px solid var(--rule);background:transparent;padding:8px 0;color:var(--muted);font:12px/1.5 var(--mono);min-width:0}
+  .rail .nav button:hover{color:var(--red)}
+  .rail .nav button.active{color:var(--ink);font-weight:600}
+  .rail .nav button .n{color:var(--faint)}
+  .rail .nav button.active .n{color:var(--red)}
+  .rail-note{margin-top:24px;padding-top:12px;border-top:1px solid var(--rule);font:12px/1.7 var(--body);color:var(--muted)}
+  .rail-note b{display:block;font:12px/1.4 var(--mono);letter-spacing:.1em;color:var(--ink);margin-bottom:6px}
+  .catalog-head{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--ink);padding-bottom:8px;margin-bottom:16px;gap:14px}
+  .catalog-head h2{font:500 16px/1.2 var(--display);margin:0}
+  .catalog-head .count{font:12px/1.4 var(--mono);color:var(--muted)}
+  .cards{columns:3;column-gap:14px}
+  .card{break-inside:avoid;background:var(--card);border:1px solid #d4c8b4;padding:0 13px 11px;margin:0 0 14px;position:relative;cursor:pointer;box-shadow:0 1px 0 rgba(60,45,30,.08);transition:transform .16s,box-shadow .16s,border-color .16s}
+  .card:hover{transform:translateY(-2px);box-shadow:2px 4px 0 rgba(70,50,30,.12);border-color:var(--ink)}
+  .card:focus-within{outline:2px solid var(--red);outline-offset:2px}
+  .tabmark{height:7px;margin:0 -13px 0;background:var(--green);border-bottom:1px solid rgba(0,0,0,.12)}
+  .card.semantic .tabmark{background:var(--green)}
+  .card.episodic .tabmark{background:var(--red)}
+  .card .card-top{display:flex;justify-content:space-between;gap:8px;padding-top:9px;align-items:baseline}
+  .card .call{font:12px/1.4 var(--mono);color:var(--faint);letter-spacing:.02em;overflow-wrap:anywhere}
+  .card .when{font:12px/1.4 var(--mono);color:var(--muted);white-space:nowrap}
+  .card h3{font:500 12px/1.35 var(--mono);letter-spacing:.01em;color:var(--red-dark);margin:6px 0 7px;text-transform:uppercase}
+  .card .excerpt{font:14px/1.7 var(--body);color:#34382e;margin:0 0 10px;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
+  .card .meta{border-top:1px solid var(--rule);padding-top:7px;display:flex;justify-content:space-between;gap:8px;font:12px/1.5 var(--mono);color:var(--faint)}
+  .card .meta b{font-weight:400;color:var(--muted)}
+  .feature{break-inside:avoid;background:var(--ink);color:var(--paper);padding:18px 16px 15px;margin:0 0 14px;position:relative;cursor:pointer;box-shadow:3px 4px 0 rgba(70,50,30,.14)}
+  .feature .tabmark{background:var(--gold);margin:-18px -16px 0}
+  .feature .card-top{color:#c7bfae;padding-top:12px}
+  .feature .feature-note{font:12px/1.4 var(--mono);letter-spacing:.1em;color:#d2a060;margin:5px 0 0}
+  .feature .when{color:#a69d8d}
+  .feature h3{color:#d2a060;font:500 12px/1.4 var(--mono);margin:8px 0 10px}
+  .feature .excerpt{font:15px/1.7 var(--display);color:#f0e8da;margin:0 0 12px;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+  .feature .meta{border-color:#495047;color:#a69d8d}.feature .meta b{color:#ddd1bd}
+  .empty{columns:1;padding:24px 0;font:12px/1.6 var(--mono);color:var(--faint)}
+  .reading{border-left:1px solid var(--rule);padding-left:20px;position:sticky;top:18px}
+  .reading h2{font:500 13px/1.2 var(--body);margin:0 0 13px}
+  .reading p{font:12px/1.75 var(--body);color:var(--muted);margin:0 0 16px}
+  .legend{display:flex;flex-direction:column;gap:9px}
+  .legend-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font:12px/1.4 var(--mono);color:var(--muted)}
+  .legend-row .label{display:flex;align-items:center;gap:7px}
+  .swatch{width:11px;height:4px;display:inline-block;background:var(--green)}
+  .swatch.red{background:var(--red)}.swatch.gold{background:var(--gold)}
+  .legend-row .n{color:var(--faint)}
+  .reading .quote{border-top:1px solid var(--ink);border-bottom:1px solid var(--rule);padding:13px 0;margin-top:22px;font:12px/1.7 var(--display);color:var(--muted)}
+  .footer{border-top:1px solid var(--ink);margin-top:28px;padding-top:12px;display:flex;justify-content:space-between;gap:20px;font:12px/1.5 var(--mono);color:var(--faint);flex-wrap:wrap}
+  .footer span{min-width:0;overflow-wrap:anywhere;word-break:break-all}
+  .detail{position:fixed;inset:0;background:rgba(32,38,31,.44);display:none;z-index:20;padding:24px}
+  .detail.open{display:flex;justify-content:flex-end}
+  .detail-card{width:min(590px,100%);height:100%;overflow:auto;background:var(--card);border:1px solid var(--ink);box-shadow:-18px 0 60px rgba(30,30,20,.26);padding:20px 24px 28px;position:relative}
+  .detail-close{position:sticky;top:0;float:right;border:1px solid var(--ink);background:var(--paper);color:var(--ink);width:30px;height:30px;font:14px/1 var(--mono);z-index:2}
+  .detail-close:hover{background:var(--red);color:#fff}
+  .detail .kicker{font:12px/1.4 var(--mono);letter-spacing:.12em;color:var(--red);margin-bottom:14px}
+  .detail h2{font:400 28px/1.16 var(--display);letter-spacing:-.02em;margin:0 35px 18px 0}
+  .detail .meta-grid{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--ink);border-left:1px solid var(--rule);background:var(--rule);gap:1px;margin:0 0 20px}
+  .detail .meta-grid div{background:var(--card);padding:8px 9px}
+  .detail .meta-grid .k{font:12px/1.4 var(--mono);color:var(--faint);letter-spacing:.04em}
+  .detail .meta-grid .v{font:12px/1.4 var(--mono);color:var(--ink);margin-top:3px;overflow-wrap:anywhere}
+  .detail .content{white-space:pre-wrap;font:13px/1.85 var(--body);border-top:1px solid var(--rule);padding-top:16px;color:#30352c}
+  @media(max-width:1120px){.workbench{grid-template-columns:180px minmax(0,1fr)}.reading{display:none}.cards{columns:2}}
+  @media(max-width:760px){
+    .page{padding:0 16px 30px}.topline .center{display:none}.masthead{grid-template-columns:1fr;gap:22px;padding-top:22px}.mast-right{max-width:520px}
+    h1{font-size:52px}.workbench{grid-template-columns:minmax(0,1fr)}main{min-width:0}.rail{position:static;border-right:0;padding-right:0;display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;border-bottom:1px solid var(--rule);padding-bottom:12px;margin-bottom:16px}.rail .nav{flex-direction:row;flex-wrap:wrap;gap:0}.rail h2{width:100%;margin-bottom:4px}.rail-note{display:none}
+    .cards{columns:1}.directory{gap:10px}.search{width:100%}.detail{padding:0}.detail-card{padding:18px 18px 24px}
+    .rail{display:block}.rail .nav{flex-direction:column;flex-wrap:nowrap}.rail .nav button{width:100%}
+  }
+  @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="topline">
+    <span>OUROBOROS MEM / LOCAL SNAPSHOT</span>
+    <span class="center" id="liveStatus">READ-ONLY REFERENCE</span>
+    <span class="right"><span id="dateLine">—</span><span>UTC+08</span></span>
+  </div>
+
+  <header class="masthead">
+    <div>
+      <div class="brandline">
+        <div class="stamp">OM</div>
+        <div class="brand-copy"><b>THE MEMORY INDEX</b>OUROBOROS MEMORY BASE / catalog no. 04</div>
+      </div>
+      <h1>记忆<span>索引</span></h1>
+      <p class="intro">把记忆库看成一只打开的卡片目录：<b id="heroCount">57</b> 张卡片，按写入顺序排列。每张卡片保留原文、来源、权限与时间；红色标签表示情节，绿色标签表示语义。找一条记忆，不必翻找聊天记录。</p>
+    </div>
+    <div class="mast-right">
+      <div class="kicker">DRAWER 01 / ACTIVE CATALOG</div>
+      <div class="countline"><span class="big" id="bigCount">57</span><span class="count-label">entries<br>in this snapshot</span></div>
+      <div class="smallstats">
+        <div><div class="k">TEXT</div><div class="v" id="textCount">24.8K</div></div>
+        <div><div class="k">INVALIDATED</div><div class="v" id="invalidCount">3</div></div>
+        <div><div class="k">EDGES</div><div class="v" id="edgeCount">50</div></div>
+        <div><div class="k">SNAPSHOT</div><div class="v" id="snapTime">—</div></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="directory">
+    <div class="lead"><b>INDEX</b> / 选择分类，或搜索内容</div>
+    <div class="tabs" id="kindTabs">
+      <button class="tab active" data-kind="all">全部 <span id="countAll">57</span></button>
+      <button class="tab" data-kind="semantic">语义 <span id="countSemantic">34</span></button>
+      <button class="tab" data-kind="episodic">情节 <span id="countEpisodic">23</span></button>
+    </div>
+    <input class="search" id="search" type="search" placeholder="搜索内容 / ID / 来源…" aria-label="搜索记忆">
+  </div>
+
+  <div class="workbench">
+    <aside class="rail">
+      <h2>目录 / Drawers</h2>
+      <nav class="nav" id="railNav"></nav>
+      <div class="rail-note"><b>READING NOTE</b>本索引是 `ouroboros_mem.db` 的只读快照。点击任意卡片查看完整原文；卡片不会修改数据库。</div>
+    </aside>
+
+    <main>
+      <div class="catalog-head"><h2>全部卡片</h2><div class="count"><span id="resultCount">57</span> 张 · 按最近写入排序</div></div>
+      <div class="cards" id="cards"></div>
+    </main>
+
+    <aside class="reading">
+      <h2>抽屉说明</h2>
+      <p>语义卡是经过整理的判断与事实；情节卡是某一次对话或行动的记录。迁移来的 33 条集中在最早的一批写入里。</p>
+      <div class="legend">
+        <div class="legend-row"><span class="label"><i class="swatch"></i>语义 / semantic</span><span class="n" id="legendSemantic">34</span></div>
+        <div class="legend-row"><span class="label"><i class="swatch red"></i>情节 / episodic</span><span class="n" id="legendEpisodic">23</span></div>
+        <div class="legend-row"><span class="label"><i class="swatch gold"></i>失效 / invalidated</span><span class="n" id="legendInvalid">3</span></div>
+      </div>
+      <div class="quote">“记忆的价值不在于被保存，而在于被重新找到。”<br><span style="font:12px/1.4 var(--mono);color:var(--faint);letter-spacing:.04em">— 本索引的编辑原则</span></div>
+    </aside>
+  </div>
+
+  <div class="footer"><span>OUROBOROS MEMORY INDEX / READ-ONLY SNAPSHOT</span><span id="footerPath">—</span></div>
+</div>
+
+<div class="detail" id="detail" aria-hidden="true">
+  <div class="detail-card">
+    <button class="detail-close" id="detailClose" aria-label="关闭">×</button>
+    <div class="kicker" id="detailKicker">CARD / MEMORY</div>
+    <h2 id="detailTitle"></h2>
+    <div class="meta-grid" id="detailMeta"></div>
+    <div class="content" id="detailContent"></div>
+  </div>
+</div>
+
+<script>
+window.MEMORY_DATA = /*__DATA__*/;
+(function(){
+  let D=window.MEMORY_DATA, items=D.items||[];
+  const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtDate=iso=>iso?new Date(iso).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}):'—';
+  const fmtTime=iso=>iso?new Date(iso).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}):'—';
+  const fmtNum=n=>n>=1000?Math.round(n/1000)+'K':String(n);
+  const clean=s=>String(s||'').replace(/\s+/g,' ').trim();
+  const title=it=>clean(it.content).slice(0,54);
+  const kindLabel=it=>it.kind==='semantic'?'语义':it.kind==='episodic'?'情节':it.kind;
+  const nodeLabel=it=>it.node_type==='fact'?'事实':it.node_type==='episode'?'对话':it.node_type==='rule'?'规则':it.node_type==='procedure'?'程序':it.node_type==='paper'?'论文':it.node_type==='project'?'项目':it.node_type==='goal'?'目标':it.node_type||'概念';
+  const call=it=>it.id.replace('M-','').slice(-10);
+  function renderRail(){
+    const rail=document.getElementById('railNav');
+    const railItems=[
+      ['all','全部卡片',items.length],
+      ['semantic','语义 / semantic',D.facets.kind.semantic||0],
+      ['episodic','情节 / episodic',D.facets.kind.episodic||0],
+      ['long','长期 / long',D.facets.tier.long||0],
+      ['short','短期 / short',D.facets.tier.short||0],
+      ['procedural','程序 / procedural',D.facets.network.procedural||0],
+      ['invalidated','失效 / invalidated',D.db.invalidated],
+    ];
+    rail.innerHTML=railItems.map(([key,label,n])=>`<button data-filter="${key}" class="${key===state.filter?'active':''}"><span>${label}</span><span class="n">${n}</span></button>`).join('');
+    rail.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>setFilter(b.dataset.filter)));
+  }
+  function paintHeader(){
+    document.getElementById('heroCount').textContent=items.length;
+    document.getElementById('bigCount').textContent=items.length;
+    document.getElementById('textCount').textContent=fmtNum(items.reduce((a,b)=>a+(b.chars||0),0));
+    document.getElementById('invalidCount').textContent=D.db.invalidated;
+    document.getElementById('edgeCount').textContent=D.refs.length;
+    document.getElementById('snapTime').textContent=fmtDate(D.generated_at).slice(5);
+    document.getElementById('dateLine').textContent='SNAPSHOT '+fmtDate(D.generated_at);
+    document.getElementById('footerPath').textContent=D.db.path;
+    document.getElementById('countAll').textContent=items.length;
+    document.getElementById('countSemantic').textContent=D.facets.kind.semantic||0;
+    document.getElementById('countEpisodic').textContent=D.facets.kind.episodic||0;
+    document.getElementById('legendSemantic').textContent=D.facets.kind.semantic||0;
+    document.getElementById('legendEpisodic').textContent=D.facets.kind.episodic||0;
+    document.getElementById('legendInvalid').textContent=D.db.invalidated;
+    renderRail();
+  }
+
+  let state={filter:'all',q:''};
+  function matches(it){
+    if(state.filter==='semantic'||state.filter==='episodic') return it.kind===state.filter;
+    if(state.filter==='long'||state.filter==='short') return it.tier===state.filter;
+    if(state.filter==='procedural') return it.network==='procedural';
+    if(state.filter==='invalidated') return it.status==='invalidated';
+    return true;
+  }
+  const filtered=()=>items.filter(it=>matches(it)&&(!state.q||(it.content+' '+it.id+' '+it.source_type+' '+it.authority+' '+it.network).toLowerCase().includes(state.q.toLowerCase())));
+  function render(){
+    const arr=filtered();document.getElementById('resultCount').textContent=arr.length;
+    const cards=document.getElementById('cards');
+    const list=arr.map((it,i)=>{
+      const feature=i===0 && !state.q && state.filter==='all';
+      return `<article class="card ${feature?'feature':''} ${it.kind} ${it.status==='invalidated'?'invalid':''}" data-id="${esc(it.id)}" tabindex="0" aria-label="打开记忆 ${esc(it.id)}">
+        <div class="tabmark"></div>
+        <div class="card-top"><span class="call">${esc(call(it))}</span><span class="when">${fmtDate(it.created_at)} · ${fmtTime(it.created_at)}</span></div>
+        ${feature?'<div class="feature-note">LATEST CARD / 最新写入</div>':''}
+        <h3>${esc(kindLabel(it))} / ${esc(nodeLabel(it))} ${it.status==='invalidated'?'<span style="color:#a34634">· 已失效</span>':''}</h3>
+        <p class="excerpt">${esc(feature?clean(it.content).slice(0,260):clean(it.content).slice(0,170))}</p>
+        <div class="meta"><span>${esc(it.authority)} · ${esc(it.source_type)}</span><span><b>importance</b> ${(it.importance??0).toFixed(1)}</span></div>
+      </article>`;
+    }).join('');
+    cards.innerHTML=list || `<div class="empty">没有匹配的卡片。换一个分类或清空搜索。</div>`;
+    cards.querySelectorAll('.card').forEach(c=>{
+      c.addEventListener('click',()=>openDetail(c.dataset.id));
+      c.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openDetail(c.dataset.id)}});
+    });
+  }
+  function setFilter(f){state.filter=f;document.querySelectorAll('#kindTabs .tab').forEach(b=>b.classList.toggle('active',b.dataset.kind===f||(f==='all'&&b.dataset.kind==='all')));document.querySelectorAll('#railNav button').forEach(b=>b.classList.toggle('active',b.dataset.filter===f));render()}
+  document.querySelectorAll('#kindTabs .tab').forEach(b=>b.addEventListener('click',()=>setFilter(b.dataset.kind)));
+  document.querySelectorAll('#railNav button').forEach(b=>b.addEventListener('click',()=>setFilter(b.dataset.filter)));
+  document.getElementById('search').addEventListener('input',e=>{state.q=e.target.value;render()});
+  let openId=null;
+  const detail=document.getElementById('detail');
+  function renderDetail(id){
+    const it=items.find(i=>i.id===id);if(!it)return;
+    document.getElementById('detailKicker').textContent=`CARD / ${it.kind.toUpperCase()} / ${it.status.toUpperCase()}`;
+    document.getElementById('detailTitle').textContent=clean(it.content).split('\n')[0].slice(0,120)||it.id;
+    document.getElementById('detailMeta').innerHTML=[
+      ['ID',it.id],['时间',fmtDate(it.created_at)+' '+fmtTime(it.created_at)],['类型',`${it.kind} / ${it.network}`],['层级',`${it.tier} / ${it.memory_tier}`],['来源',it.source_type],['权限',it.authority],['范围',it.scope],['节点',it.node_type],['重要度',it.importance],['置信度',it.confidence]
+    ].map(([k,v])=>`<div><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('');
+    document.getElementById('detailContent').textContent=it.content;
+  }
+  function openDetail(id){
+    if(!items.some(i=>i.id===id))return;
+    openId=id; renderDetail(id);
+    detail.classList.add('open');detail.setAttribute('aria-hidden','false');
+  }
+  function closeDetail(){detail.classList.remove('open');detail.setAttribute('aria-hidden','true');openId=null;}
+  document.getElementById('detailClose').addEventListener('click',closeDetail);
+  detail.addEventListener('click',e=>{if(e.target===detail)closeDetail()});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDetail()});
+  function applyPayload(payload){
+    D=payload; items=D.items||[];
+    paintHeader(); render();
+    if(openId){ if(items.some(i=>i.id===openId)) renderDetail(openId); else closeDetail(); }
+  }
+  paintHeader();
+  render();
+  window.MEMORY_LIVE={apply:applyPayload};
+})();
+</script>
+
+<script>
+(function(){
+  const status=document.getElementById('liveStatus');
+  const dateLine=document.getElementById('dateLine');
+  if(location.protocol==='file:'){status.textContent='STATIC SNAPSHOT';return;}
+  let lastRevision=window.MEMORY_DATA.revision||'';
+  async function poll(){
+    try{
+      const res=await fetch('/api/memory',{cache:'no-store'});
+      if(!res.ok) throw new Error('HTTP '+res.status);
+      const payload=await res.json();
+      if((payload.revision||'')!==lastRevision){window.MEMORY_LIVE.apply(payload);lastRevision=payload.revision||'';}
+      status.textContent='LIVE · 3s';
+      dateLine.textContent='更新 '+new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    }catch(err){status.textContent='SNAPSHOT · OFFLINE';}
+  }
+  poll(); setInterval(poll,3000);
+})();
+</script>
+
+</body>
+</html>
