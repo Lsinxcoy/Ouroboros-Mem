@@ -56,6 +56,16 @@ MiMo Desktop 接入（`~/.config/mimocode/mimocode.jsonc`，新会话生效）�
 四套类型轴（13 NodeType / 5 MemoryType / 4 Network / 8 MemoryTier）与 16 种召回模式已落在 `src/ouroboros_mem/taxonomy.py`、`src/ouroboros_mem/recall/`；
 逐项状态、论文锚/0 卡清单与 A/B 数据见 [legacy-core notes](legacy-core notes)。
 
+## Hermes provider（本机记忆底座）
+
+Hermes 原生 `MemoryProvider` 插件在 `integrations/hermes_memory_provider/`；设计、实施计划与切换 runbook：
+
+- [设计](docs/superpowers/specs/2026-12-03-hermes-memory-provider-design.md)
+- [实施计划](docs/superpowers/plans/2026-12-03-hermes-memory-provider.md)
+- [切换/回滚 runbook](docs/HERMES_MEMORY_PROVIDER_RUNBOOK.md)
+
+Provider 每个 profile 使用独立 DB：`<hermes_home>/memories/ouroboros_mem.db`；工具名 `ouro_memory_*`。
+
 ## 测试
 
 ```bash
