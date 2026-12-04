@@ -6,6 +6,7 @@ This module is intentionally import-light: the provider object is created by
 from __future__ import annotations
 
 import importlib.util
+import json
 import logging
 import os
 from pathlib import Path
@@ -67,7 +68,107 @@ class OuroborosMemoryProvider:
         return "\n".join(lines) if len(lines) > 2 else header
 
     def get_tool_schemas(self):
-        return []
+        return [
+            {
+                "name": "ouro_memory_recall",
+                "description": "Recall memories from the local Ouroboros memory base.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "q": {"type": "string", "description": "query text"},
+                        "k": {"type": "integer", "minimum": 1, "maximum": 50},
+                        "scope": {"type": "string", "description": "optional memory scope"},
+                    },
+                    "required": ["q"],
+                },
+            },
+            {
+                "name": "ouro_memory_write",
+                "description": "Write one memory to the local Ouroboros memory base.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "content": {"type": "string"},
+                        "kind": {"type": "string"},
+                        "memory_type": {"type": "string"},
+                        "scope": {"type": "string"},
+                        "importance": {"type": "number", "minimum": 0, "maximum": 1},
+                    },
+                    "required": ["content"],
+                },
+            },
+            {
+                "name": "ouro_memory_forget",
+                "description": "Invalidate one memory by id (soft delete by default).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "memory_id": {"type": "string"},
+                        "hard": {"type": "boolean"},
+                    },
+                    "required": ["memory_id"],
+                },
+            },
+            {
+                "name": "ouro_memory_stats",
+                "description": "Show Ouroboros memory-base statistics.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        ]
+
+    def handle_tool_call(self, tool_name: str, args, **kwargs) -> str:
+        core = getattr(self, "_core", None)
+        if core is None:
+            return json.dumps({"error": "provider is not initialized"}, ensure_ascii=False)
+        args = dict(args or {})
+        try:
+            if tool_name == "ouro_memory_recall":
+                result = core.recall(
+                    str(args.get("q") or ""),
+                    k=int(args.get("k") or 5),
+                    mode=str(args.get("mode") or "by_query"),
+                    scope=args.get("scope"),
+                )
+                return json.dumps(
+                    {"hits": result.hits, "meta": result.meta},
+                    ensure_ascii=False, default=str,
+                )
+            if tool_name == "ouro_memory_write":
+                source = {
+                    "type": "tool",
+                    "trust": 0.9,
+                    "tool": "ouro_memory_write",
+                    "session": self._session_id,
+                }
+                result = core.write(
+                    str(args.get("kind") or "semantic"),
+                    str(args.get("content") or ""),
+                    source=source,
+                    importance=args.get("importance"),
+                    scope=args.get("scope"),
+                    memory_type=args.get("memory_type"),
+                )
+                return json.dumps(result, ensure_ascii=False, default=str)
+            if tool_name == "ouro_memory_forget":
+                memory_id = str(args.get("memory_id") or "")
+                if not memory_id:
+                    return json.dumps({"error": "memory_id is required"}, ensure_ascii=False)
+                result = core.invalidate(
+                    memory_id, reason="ouro_memory_forget",
+                    by="hermes", cascade=False,
+                )
+                return json.dumps(
+                    {"invalidated": result.get("invalidated", []),
+                     "hard": bool(args.get("hard", False))},
+                    ensure_ascii=False, default=str,
+                )
+            if tool_name == "ouro_memory_stats":
+                return json.dumps(core.stats(), ensure_ascii=False, default=str)
+        except Exception as exc:  # noqa: BLE001 — tool callers get JSON errors
+            return json.dumps(
+                {"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False
+            )
+        return json.dumps({"error": f"unknown tool: {tool_name}"}, ensure_ascii=False)
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         core = getattr(self, "_core", None)
