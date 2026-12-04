@@ -6,8 +6,11 @@ This module is intentionally import-light: the provider object is created by
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 class OuroborosMemoryProvider:
@@ -41,7 +44,7 @@ class OuroborosMemoryProvider:
         self._user_char_limit = int(
             os.environ.get("OURO_MEM_USER_CHAR_LIMIT", "1375")
         )
-        self._last_recall_count = 0
+        self._last_recall_count = None
 
     def system_prompt_block(self) -> str:
         header = "Ouroboros Mem 已激活；记忆由本机 Ouroboros 记忆库统一治理。"
@@ -65,6 +68,44 @@ class OuroborosMemoryProvider:
 
     def get_tool_schemas(self):
         return []
+
+    def prefetch(self, query: str, *, session_id: str = "") -> str:
+        core = getattr(self, "_core", None)
+        q = str(query or "").strip()
+        if core is None or not q:
+            self._last_recall_count = None
+            return ""
+        try:
+            from agent.memory_provider import is_trivial_prompt
+            if is_trivial_prompt(q):
+                self._last_recall_count = None
+                return ""
+        except Exception:
+            pass
+        try:
+            result = core.recall(q, k=5, mode="by_query")
+            hits = list(result.hits or [])
+        except Exception as exc:  # noqa: BLE001 — fail-open is the provider contract
+            logger.debug("ouroboros prefetch failed: %s", exc)
+            self._last_recall_count = None
+            return ""
+        self._last_recall_count = len(hits)
+        lines = []
+        for hit in hits:
+            item = hit.get("item") or {}
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            content = content.replace("\n", " ")[:500]
+            lines.append(f"[{item.get('id')}|{hit.get('score')}] {content}")
+        return "\n".join(lines)
+
+    def recall_status(self):
+        count = getattr(self, "_last_recall_count", None)
+        if count is None:
+            return None
+        from agent.memory_provider import RecallStatus
+        return RecallStatus(provider_label="Ouroboros Mem", count=int(count), glyph="🧠")
 
 
 def register(ctx) -> None:
