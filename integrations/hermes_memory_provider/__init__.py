@@ -295,6 +295,48 @@ class OuroborosMemoryProvider:
     def on_pre_compress(self, messages) -> str:
         return ""
 
+    def on_delegation(self, task: str, result: str, *,
+                      child_session_id: str = "", **kwargs) -> None:
+        core = getattr(self, "_core", None)
+        if core is None or not getattr(self, "_primary", False):
+            return
+        text = f"委派任务：{str(task or '')[:500]}\n结果：{str(result or '')[:1000]}"
+        try:
+            core.write(
+                "episodic", text,
+                source={"type": "interaction", "trust": 0.8,
+                        "session": child_session_id or self._session_id,
+                        "tool": "hermes_delegation"},
+                structured={"role": "delegation", "child_session_id": child_session_id},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("ouroboros on_delegation failed: %s", exc)
+
+    def backup_paths(self) -> list[str]:
+        db = getattr(self, "_db_path", None)
+        if db is None:
+            return []
+        paths = [str(db)]
+        for suffix in ("-wal", "-shm"):
+            candidate = Path(str(db) + suffix)
+            if candidate.exists():
+                paths.append(str(candidate))
+        return paths
+
+    def identity_signature(self) -> dict:
+        db = getattr(self, "_db_path", None)
+        return {"ouroboros": {"db_path": "" if db is None else str(db),
+                              "schema_version": "0.1.0"}}
+
+    def shutdown(self) -> None:
+        core = getattr(self, "_core", None)
+        if core is not None:
+            try:
+                core.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("ouroboros shutdown failed: %s", exc)
+            self._core = None
+
 
 def register(ctx) -> None:
     ctx.register_memory_provider(OuroborosMemoryProvider())
