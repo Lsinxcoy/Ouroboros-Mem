@@ -295,6 +295,14 @@ class OuroborosMemoryProvider:
     def on_pre_compress(self, messages) -> str:
         return ""
 
+    def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
+        self._last_recall_count = None
+
+    def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
+        # The synchronous prefetch already runs this turn; no next-turn speculative
+        # recall until there is a measured benefit for a second query.
+        return None
+
     def on_delegation(self, task: str, result: str, *,
                       child_session_id: str = "", **kwargs) -> None:
         core = getattr(self, "_core", None)
