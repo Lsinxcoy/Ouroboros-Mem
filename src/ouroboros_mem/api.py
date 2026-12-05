@@ -17,6 +17,9 @@ from .effects import EffectLedger
 from .expansion import expand_terms
 from .hash import content_hash, normalize
 from .measure import RecallLedger, events_enabled, suppress_events
+from .skills import classify_skill_kind, procedure_admission
+from .writegate import WriteGate, channel_cap
+from .lifecycle import maintenance_plan
 from .procedure_executor import collect_procedure_probes
 from .provenance import ProvenanceLedger
 from .queue import ImportanceQueue
@@ -147,6 +150,8 @@ class MemoryCore:
         self._route_stats: dict = {"calls": 0, "channels": {}, "last": None}
         # E0-1: recall event ledger. Pure measurement; never changes ranking.
         self._recall_ledger = RecallLedger(self._store, clock=self._clock)
+        # E1: channel trust / derived write admission (opt-in per write).
+        self._write_gate = WriteGate(self)
 
     # ---------------------------------------------------------------- 槽位
     def _slot(self, key: str, default):
@@ -222,7 +227,10 @@ class MemoryCore:
               node_type: str | None = None,
               memory_type: str | None = None,
               network: str | None = None,
-              memory_tier: str | None = None) -> dict:
+              memory_tier: str | None = None,
+              source_channel: str | None = None,
+              gate_utility: float | None = None,
+              gate_surprise: float | None = None) -> dict:
         """`split=None` → 自动按内容散列分到 dev/heldout（同一内容永远同一边）。
 
         显式传 `"dev"` / `"heldout"` 时以调用方为准（审计/测试用）。
@@ -254,7 +262,19 @@ class MemoryCore:
 
         now = self._clock()
         trust = float(source["trust"])
+        # E1-1: a declared channel caps trust (tool output cannot outrank a user).
+        if source_channel is not None:
+            trust = min(trust, channel_cap(str(source_channel)))
         st = dict(structured or {})
+        # E1-3: classify procedures; admission is shadow-only until enabled.
+        if kind == "procedural":
+            st.setdefault("skill_kind", classify_skill_kind(content, st))
+            if bool(self._slot("skills_admission", False)):
+                ok, missing = procedure_admission(st)
+                if not ok:
+                    st["downgraded_from"] = "procedural"
+                    st["skill_kind"] = "factual"
+                    st["admission_missing"] = missing
         tax = resolve_taxonomy(
             kind, content, st,
             node_type=node_type, memory_type=memory_type,
@@ -338,6 +358,51 @@ class MemoryCore:
                                  ("node_type", "memory_type", "network", "memory_tier")},
                     "taxonomy_source": "merged"}
 
+        # E1-1/E1-2: channel trust + derived admission. Only active when the
+        # writer declares `source_channel`; legacy callers stay byte-identical.
+        gate = self._write_gate.decide(
+            content, source, st, channel=source_channel,
+            utility=gate_utility, surprise=gate_surprise)
+        if source_channel is not None:
+            st["gate"] = {"channel": gate["channel"],
+                          "score": gate.get("gate_score"),
+                          "surprise": gate.get("surprise"),
+                          "shadow": bool(gate.get("shadow"))}
+            if gate["status"] == "quarantined":
+                self._store._conn.execute(
+                    "INSERT OR REPLACE INTO memory_quarantine"
+                    "(hash,channel,reason,chars,created_at) VALUES(?,?,?,?,?)",
+                    (digest, gate["channel"], ",".join(gate["reasons"]),
+                     len(str(content)), now))
+                self._store._commit()
+                self._store.log(now, "write.gate", digest,
+                                {"status": "quarantined",
+                                 "channel": gate["channel"],
+                                 "reasons": gate["reasons"]})
+                if not gate.get("shadow"):
+                    self._write_gate.observe(False)
+                return {"id": None, "status": "quarantined",
+                        "audit_id": digest, "reasons": gate["reasons"],
+                        "channel": gate["channel"]}
+            if gate["status"] == "gated":
+                self._store.log(now, "write.gate", digest,
+                                {"status": "gated",
+                                 "score": gate.get("gate_score"),
+                                 "channel": gate["channel"]})
+                self.record_effect("write.gate", gate.get("gate_score"),
+                                   execution_mode="write_gate",
+                                   effect_status=None,
+                                   detail={"channel": gate["channel"],
+                                           "status": "gated",
+                                           "reasons": gate["reasons"]})
+                if not gate.get("shadow"):
+                    self._write_gate.observe(False)
+                return {"id": None, "status": "gated", "audit_id": digest,
+                        "gate_score": gate.get("gate_score"),
+                        "reasons": gate["reasons"], "channel": gate["channel"]}
+            if gate.get("derived") and not gate.get("shadow"):
+                self._write_gate.observe(True)
+
         # ⑤ 冲突：新建负知识，不改旧条目  # paper:2602.00415 §3
         contradict_id = None
         contradict_ids: list[str] = []
@@ -418,6 +483,11 @@ class MemoryCore:
             "scope": scope_val, "support": support_val, "version": 0,
             "node_type": tax["node_type"], "memory_type": tax["memory_type"],
             "network": tax["network"], "memory_tier": tax["memory_tier"],
+            "skill_kind": st.get("skill_kind"),
+            "source_channel": source_channel,
+            "gate_score": (st.get("gate") or {}).get("score"),
+            "gate_status": (gate["status"] if source_channel is not None else None),
+            "m_source": st.get("m_source"),
         }, token=self._writer_token)
         # P2-5：内容版本账本（原文 v0）
         self._store.add_version(item_id, 0, content, now, "write", provenance.get("parents"))
@@ -450,7 +520,8 @@ class MemoryCore:
             "status": status, "importance": imp, "tier": tier,
             "conflict_with": contradict_id,
             "superseded": supersede_ids, "slot": slot_val,
-            "scope": scope_val,
+            "scope": scope_val, "skill_kind": st.get("skill_kind"),
+            "gate": st.get("gate"),
         })
         self._chain(item_id, "write", content_hash=digest,
                     actor=source.get("tool") or source.get("type"),
@@ -459,6 +530,8 @@ class MemoryCore:
         self._emit("memory.write", {"id": item_id, "kind": kind, "status": status})
         return {"id": item_id, "status": status, "audit_id": item_id,
                 "importance": imp, "split": split,
+                "skill_kind": st.get("skill_kind"),
+                "gate_status": (gate["status"] if source_channel is not None else None),
                 "authority": authority, "tainted": tainted,
                 "superseded": supersede_ids, "slot": slot_val,
                 "scope": scope_val, "polarity": polarity_val,
@@ -668,6 +741,14 @@ class MemoryCore:
                         outcome: str = "success",
                         evidence_ids: list[str] | None = None,
                         verification: dict | None = None,
+                        preconditions: list[str] | None = None,
+                        tools: list[str] | None = None,
+                        failure_modes: list[str] | None = None,
+                        recovery_strategies: list[str] | None = None,
+                        m_source: str | None = None,
+                        source_channel: str | None = None,
+                        gate_utility: float | None = None,
+                        gate_surprise: float | None = None,
                         violation_count: int = 0) -> dict:
         """P3-1：程序记忆页（`2611.04003`：巩固≠存储；成功/失败双库；验证准入）。"""
         steps = [str(s).strip() for s in (steps or []) if str(s).strip()]
@@ -690,8 +771,14 @@ class MemoryCore:
                                    "evidence_ids": list(evidence_ids or []),
                                    "risk": str(risk), "requires_approval": True,
                                    "verification": verification,
+                                   "preconditions": list(preconditions or []),
+                                   "tools": list(tools or []),
+                                   "failure_modes": list(failure_modes or []),
+                                   "recovery_strategies": list(recovery_strategies or []),
+                                   "m_source": m_source,
                                    "violation_count": max(0, int(violation_count))},
-                       scope=scope)
+                       scope=scope, source_channel=source_channel,
+                       gate_utility=gate_utility, gate_surprise=gate_surprise)
         r.update({"procedure": str(name), "steps": steps,
                   "status": status, "outcome": outcome,
                   "requires_approval": True, "risk": str(risk),
@@ -1121,9 +1208,13 @@ class MemoryCore:
                 derived += 1
         total = len(rows)
         since = self._clock() - float(hours) * 3600.0
-        writes = merges = 0
+        writes = merges = gate_reject = 0
         for a in self._store.audit_since(since):
-            if a.get("action") != "write":
+            action = a.get("action")
+            if action == "write.gate":
+                gate_reject += 1
+                continue
+            if action != "write":
                 continue
             writes += 1
             try:
@@ -1140,9 +1231,88 @@ class MemoryCore:
             "derived_ratio": (derived / total) if total else None,
             f"writes_{int(hours)}h": writes,
             f"merges_{int(hours)}h": merges,
-            "gate_accept": None,
-            "gate_reject": None,
+            "gate_accept": sum(1 for r in rows
+                               if r.get("source_channel")
+                               and r.get("gate_status") == "accepted"),
+            "gate_reject": gate_reject,
         }
+
+    # ------------------------------------------------------------ E1 governance
+    def record_task_result(self, task: str, method: str, *,
+                           passed: bool,
+                           evidence_ids: list[str] | None = None,
+                           source: dict | None = None,
+                           scope: str = "default",
+                           gate_utility: float | None = None,
+                           gate_surprise: float | None = None) -> dict:
+        """Write a *verified* success method (an earlier design). Failure writes nothing."""
+        if not passed:
+            return {"written": False, "reason": "not-verified"}
+        method = str(method or "").strip()
+        if not method or len(method) > 2000:
+            return {"written": False, "reason": "invalid-method"}
+        if not evidence_ids:
+            return {"written": False, "reason": "evidence-required"}
+        src = dict(source or {"type": "task_trajectory", "trust": 0.6})
+        r = self.write_procedure(
+            name=str(task or "task")[:120], steps=[method], source=src,
+            scope=scope, status="provisional", outcome="success",
+            evidence_ids=list(evidence_ids),
+            verification={"round": 0, "source": "task_result"},
+            failure_modes=[], recovery_strategies=[],
+            m_source="llm_self_report", source_channel="task_trajectory",
+            gate_utility=gate_utility, gate_surprise=gate_surprise)
+        r.update({"written": True, "method": method,
+                  "m_source": "llm_self_report"})
+        return r
+
+    def maintain(self, *, dry_run: bool = True, scope: str | None = None,
+                 purge: bool = False) -> dict:
+        """E1-5: explainable maintenance. Age alone never deletes anything."""
+        plan = maintenance_plan(self, scope=scope)
+        counts: dict[str, int] = {}
+        for d in plan:
+            counts[d["action"]] = counts.get(d["action"], 0) + 1
+        if dry_run:
+            return {"dry_run": True, "decisions": plan, "counts": counts,
+                    "purged": 0}
+        now = self._clock()
+        purged = 0
+        with self._store.transaction():
+            for d in plan:
+                iid, action = d["item_id"], d["action"]
+                if action == "ARCHIVE":
+                    self._store.archive(iid, now)
+                elif action == "DELETE":
+                    self._store.tombstone(iid, now, reason="maintenance",
+                                          detail={"reasons": d["reasons"]})
+                    self._store.archive(iid, now)
+                    if purge:
+                        self._store.purge(iid, ts=now, reason="maintenance",
+                                          detail={"reasons": d["reasons"]})
+                        purged += 1
+                self._store._conn.execute(
+                    "INSERT INTO maintenance_log(ts,item_id,decision,reasons,policy,purged) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (now, iid, action, json.dumps(d["reasons"], ensure_ascii=False),
+                     "access-effects-unique-self", 1 if (action == "DELETE" and purge) else 0))
+        self._store._commit()
+        return {"dry_run": False, "decisions": plan, "counts": counts,
+                "purged": purged}
+
+    def maintenance_receipts(self, *, limit: int = 100) -> list[dict]:
+        rows = self._store._conn.execute(
+            "SELECT * FROM maintenance_log ORDER BY ts DESC, id DESC LIMIT ?",
+            (int(limit),)).fetchall()
+        out = []
+        for row in rows:
+            d = dict(row)
+            try:
+                d["reasons"] = json.loads(d.get("reasons") or "[]")
+            except Exception:
+                pass
+            out.append(d)
+        return out
 
     def chunks(self) -> list[dict]:
         """巩固产出的 chunk 行（只读）。给 `core_evolution.profile` 的召回口径用。"""
@@ -1320,6 +1490,14 @@ class MemoryCore:
                     rows = [r for r in rows if str(r.get(_tax_key)) == str(_want)]
         if f.get("source_type") is not None:
             rows = [r for r in rows if r["source_type"] == f["source_type"]]
+        # E1-3: explicit skill_kind filter; procedure network excludes factual
+        # skills by default (legacy NULL rows remain retrievable).
+        if f.get("skill_kind") is not None:
+            rows = [r for r in rows
+                    if str(r.get("skill_kind") or "") == str(f["skill_kind"])]
+        if (str(f.get("network") or "") == "procedural"
+                and not f.get("include_factual")):
+            rows = [r for r in rows if str(r.get("skill_kind") or "") != "factual"]
         if f.get("min_importance") is not None:
             rows = [r for r in rows if r["importance"] >= float(f["min_importance"])]
         if f.get("min_authority") is not None:

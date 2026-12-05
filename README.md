@@ -79,6 +79,17 @@ Provider 每个 profile 使用独立 DB：`<hermes_home>/memories/ouroboros_mem.
 测试：`tests/test_recall_events.py`、`tests/test_access_attribution.py`、
 `tests/test_retrieval_stats.py`、`tests/test_write_amplification.py`（20 项）。
 
+## 写入治理（E1）
+
+- **通道信任**：`source_channel` 显式传入才生效；`user_message=0.80`、`tool_output=0.15`、`llm_self_report=0.35`，trust 取 `min(source.trust, channel_cap)`。
+- **派生写入门**：`gate_score = I(U≥τ)×[U×(S+β)]`，自适应 `τ`；`write_gate_enabled=false`（默认）时只算 shadow，不拒绝；raw turn 永不门控。
+- **技能质量**：`skill_kind=procedural/factual/chat`；`procedural` 默认不进 factual 召回；`skills_admission=false`（默认）时只标注，开启后要求 `steps≥3 + verification + failure_modes`。
+- **成功路径**：`record_task_result(..., passed=True, evidence_ids=[...])` 才写方法，标 `m_source=llm_self_report`。
+- **维护收据**：`maintain(dry_run=True)` 只出 `KEEP/ARCHIVE/MERGE/DELETE` 决策；DELETE 必须 `access=0 + effect=0 + 非唯一签名 + 非 SELF`；`maintenance_receipts()` 可查。
+
+测试：`tests/test_channel_trust.py`、`tests/test_write_gate.py`、`tests/test_skill_kind.py`、
+`tests/test_success_memory.py`、`tests/test_maintenance_receipts.py`（33 项）。
+
 ## 测试
 
 ```bash

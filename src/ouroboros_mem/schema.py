@@ -179,6 +179,31 @@ CREATE TABLE IF NOT EXISTS recall_events (
 CREATE INDEX IF NOT EXISTS ix_recall_events_ts ON recall_events(ts);
 CREATE INDEX IF NOT EXISTS ix_recall_events_mode ON recall_events(mode, ts);
 
+-- E1-1: channel-gated write admission state + quarantine receipts.
+CREATE TABLE IF NOT EXISTS gate_state (
+  key TEXT PRIMARY KEY,
+  value REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_quarantine (
+  hash TEXT PRIMARY KEY,
+  channel TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  chars INTEGER NOT NULL,
+  created_at REAL NOT NULL
+);
+
+-- E1-5: explainable maintenance receipts (KEEP/ARCHIVE/MERGE/DELETE).
+CREATE TABLE IF NOT EXISTS maintenance_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,
+  item_id TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  reasons TEXT NOT NULL DEFAULT '[]',
+  policy TEXT,
+  purged INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts REAL NOT NULL, action TEXT NOT NULL,
