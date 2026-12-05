@@ -1,8 +1,6 @@
 # Hermes × Ouroboros Mem 切换与回滚 Runbook
 
-> 适用：把 Hermes 的 `memory.provider` 从弃用的 `the legacy provider` 切到本机 `ouroboros-mem`。
-> 设计/计划：`docs/superpowers/specs/2026-12-03-hermes-memory-provider-design.md`、
-> `docs/superpowers/plans/2026-12-03-hermes-memory-provider.md`
+> 适用：把 Hermes 的 `memory.provider` 从旧 provider 切到本机 `ouroboros-mem`。
 
 ## 0. 前置条件
 
@@ -10,7 +8,7 @@
 - Ouroboros Mem 可被 Hermes 的 Python 导入；推荐在 Hermes venv 中 editable 安装：
 
 ```bash
-$HERMES_HOME/hermes-agent/venv/Scripts/python.exe -m pip install -e "this repository"
+$HERMES_HOME/hermes-agent/venv/Scripts/python.exe -m pip install -e "$REPO"
 ```
 
 - 先备份 `config.yaml`、`MEMORY.md`、`USER.md`：
@@ -24,7 +22,7 @@ cp "$LOCALAPPDATA/hermes/memories/USER.md" "$LOCALAPPDATA/hermes/memories/USER.m
 ## 1. 安装插件副本
 
 ```bash
-cd "this repository"
+cd "$REPO"
 python scripts/sync_hermes_provider.py \
   --dest "$LOCALAPPDATA/hermes/plugins/ouroboros-mem"
 python scripts/sync_hermes_provider.py \
@@ -67,7 +65,7 @@ memory:
 
 同时确认：
 
-- `plugins.enabled` 中不再有 `the legacy provider`；
+- `plugins.enabled` 中不再有旧 provider；
 - 不添加 `ouroboros-mem` 的 MCP server；MCP 是外部工具面，不作为 provider 主链路。
 
 ## 4. 重启 gateway
@@ -109,7 +107,7 @@ memory:
 | 现象 | 处理 |
 |---|---|
 | provider 未激活 | 检查 `sync --check`、`HERMES_HOME/plugins/ouroboros-mem/__init__.py`、`hermes memory status` |
-| `ModuleNotFoundError: ouroboros_mem` | 用 Hermes venv 执行 `pip install -e "this repository"` |
+| `ModuleNotFoundError: ouroboros_mem` | 用 Hermes venv 执行 `pip install -e "$REPO"` |
 | `database is locked` | 确认 MCP 没有同时打开可写 DB；provider 是唯一写者 |
 | 召回为空 | 先 `ouro_memory_stats`；检查迁移 `parsed`/`written`；检查 query 是否 trivial |
 | 记忆串 profile | 检查是否误用模块级 core；每个 profile 应使用 `<hermes_home>/memories/ouroboros_mem.db` |

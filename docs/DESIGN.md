@@ -12,14 +12,14 @@
 - **只包含** `core_memory`：写入治理、冲突/去重、权威三分、污点传播、检索排序、巩固/遗忘/反思、审计。
 - **不包含** `core_evolution` / `core_oracle` / `core_empowerment` / `core_genesis`，也不依赖 `substrate`。
 - **零第三方依赖**：仅 Python 3.11 标准库 + `sqlite3`。
-- 语义与源仓库一致：本次为**搬运**，不改记忆行为；唯一改动是异常类归并（`errors.py`）与包名。
+- The core behavior is preserved from the original prototype; the only changes are the package name and merged error classes (`errors.py`).
 
-来源：`an internal prototype` commit `937de74` 的 `src/ouroboros/core_memory/*`。
+来源：an earlier internal prototype；本仓库只保留独立后的记忆核心。
 
 ## 3. 目录
 
 ```
-this repository/
+Ouroboros-Mem/
 ├── src/ouroboros_mem/
 │   ├── api.py          # MemoryCore（唯一对外入口）
 │   ├── store.py        # SQLite 存储 + 强制托管写入闸门

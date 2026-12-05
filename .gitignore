@@ -5,3 +5,18 @@ data/*.db
 data/*.db-wal
 data/*.db-shm
 *.egg-info/
+# local memory data / secrets
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.pem
+*.key
+*.log
+*.bak
+*.tmp
+exports/

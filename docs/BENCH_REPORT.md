@@ -1,7 +1,7 @@
 # Ouroboros Mem 基准报告（E4）
 
 > 日期：2026-12-05
-> 数据集：local development corpus（`a local memory DB`，85 records）
+> 数据集：本地开发语料（85 条记录）；本报告只保留聚合指标，不包含记忆原文
 > 用例：40 条 heldout（每条取 item 内容前 20 字符为 query，gold = 原 item id）
 > 嵌入：`FakeEmbedder(dim=64)`（确定性哈希，用于管线验收，不代表真实语义模型）
 > 运行：`core.query()` baseline vs `core.query_hybrid_v2()` experiment，k=5
@@ -37,10 +37,10 @@
 ## 复现
 
 ```bash
-cd "this repository"
+cd /path/to/Ouroboros-Mem
 PYTHONPATH=src python - <<'PY'
-# 见 implementation notes §9 E4
+# 见 README 与 intelligence/bench.py 的 run/compare/report
 PY
 ```
 
-报告由 `intelligence.bench.run()` / `compare()` / `report()` 生成；`mechanism_effects` 已写入副本库，`effect=-0.025`，`execution_mode=benchmark`。
+报告由 `intelligence.bench.run()` / `compare()` / `report()` 生成；`mechanism_effects` 已写入本地测试库，`effect=-0.025`，`execution_mode=benchmark`。

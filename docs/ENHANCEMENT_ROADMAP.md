@@ -1,8 +1,8 @@
 # Ouroboros Mem 强化路线图（论文溯源版）
 
 - 版本：v1（2026-12-03）
-- 对象：`this repository`（commit `d7a238e`，80 tests passing）
-- 论文库：`internal paper notes`（349 张卡 / 1,030 条机制）
+- 对象：本仓库（当时 80 tests passing）
+- 依据：internal paper notes（不随仓库分发）
 - 证据等级：**卡级锚** = arXiv 编号 + 卡内 `mechanisms` 字段；卡内明确写了节号的才标 `§`。没有节号的不编造。
 - 阅读范围：记忆相关卡 **93 张**；其中 **25 张逐条判据精读**（下表“精读”列），其余 68 张只做机制级清点，**不把清点冒充精读**。
 

@@ -21,7 +21,7 @@ python dashboard/extract_memory.py
 python dashboard/build.py
 ```
 
-`extract_memory.py` opens `%LOCALAPPDATA%/a local memory DB` with
+`extract_memory.py` opens `$HERMES_HOME/memories/ouroboros_mem.db` with
 `mode=ro`; `build.py` injects the JSON into the direction templates.
 
 ## Design directions
