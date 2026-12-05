@@ -4,8 +4,8 @@
 
 把 Ouroboros 的**记忆核心**从进化实验仓库中独立出来，做成一个零依赖、可单进程托管、可被任意 agent 通过 MCP 调用的记忆服务。
 
-目标使用者：MiMo Desktop（Xiaomi MiMo，内嵌 MiMoCode 引擎）。
-接入方式：MCP stdio server（`~/.config/mimocode/mimocode.jsonc` 的 `mcp` 段）。
+目标使用者：任意支持 MCP 的 agent。
+接入方式：MCP stdio server。
 
 ## 2. 边界（硬约束）
 
@@ -102,10 +102,10 @@ core.invalidate(item_id) -> dict
 
 ## 7. 已知非目标（本版不做）
 
-1. **多租户命名空间**：当前单库单用户；MiMo 若要多 agent 共用，需要 `agent_id` 维度（DB 分库或 items.namespace 列）。
-2. **MiMo 原生记忆迁移**：`~/.local/share/mimocode/memory/` 与 `mimocode.db` 的导入放在接入阶段，不在本仓库内做。
+1. **多租户命名空间**：当前单库单用户；若要多 agent 共用，需要 `agent_id` 维度（DB 分库或 items.namespace 列）。
+2. **宿主原生记忆迁移**：宿主自有记忆文件的导入放在接入阶段，不在本仓库内做。
 3. **HTTP/常驻服务**：MCP stdio 足够；不提供 daemon。
-4. **自动捕获**：本层只提供工具；"每条消息自动落盘"需要 MiMo 插件钩子（`chat.message`），属于下一阶段。
+4. **自动捕获**：本层只提供工具；"每条消息自动落盘"需要宿主插件钩子，属于下一阶段。
 
 ## 8. 验收
 

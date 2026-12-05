@@ -1,6 +1,6 @@
 # Ouroboros Memory Dashboard
 
-Read-only dashboard over the live Hermes memory DB.
+Read-only dashboard over a live host memory DB.
 
 ## Live dashboard (read-only)
 
