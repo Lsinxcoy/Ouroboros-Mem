@@ -27,7 +27,8 @@ def should_retrieve(query: str, *, history_tokens: int = 0) -> tuple[bool, str]:
 class MemoryProvider:
     def __init__(self, core, *, k: int = 5, session_id: str | None = None,
                  source_type: str = "interaction", trust: float = 0.9,
-                 attribute: bool = True) -> None:
+                 attribute: bool = True, extractor=None,
+                 use_hybrid_v2: bool = False) -> None:
         self.core = core
         self.k = int(k)
         self.session_id = session_id
@@ -37,6 +38,9 @@ class MemoryProvider:
         # delivered ids count as used. Actual usefulness is still recorded via
         # core.record_utility(query_id=...).
         self.attribute = bool(attribute)
+        # E3: optional host-injected extraction / hybrid retrieval.
+        self.extractor = extractor
+        self.use_hybrid_v2 = bool(use_hybrid_v2)
 
     def _source(self, override: dict | None = None) -> dict:
         base = {"type": self.source_type, "trust": self.trust,
@@ -64,8 +68,12 @@ class MemoryProvider:
         kwargs.pop("track", None)
         kwargs.setdefault("safe", True)
         kwargs.setdefault("review_budget", 0)
-        res = self.core.query(q, k=int(k or self.k), track=False,
-                              return_meta=True, **kwargs)
+        if self.use_hybrid_v2 and getattr(self.core, "_embedder", None) is not None:
+            res = self.core.query_hybrid_v2(q, k=int(k or self.k),
+                                            return_meta=True, **kwargs)
+        else:
+            res = self.core.query(q, k=int(k or self.k), track=False,
+                                  return_meta=True, **kwargs)
         hits = res["hits"]
         if self.attribute:
             self.core.attribute_recall(
@@ -77,6 +85,11 @@ class MemoryProvider:
                   assistant_text: str | None = None, *,
                   source: dict | None = None) -> dict:
         """Persist the visible parts of one turn; core dedupe handles repeats."""
+        if self.extractor is not None:
+            return self.core.ingest_turn(
+                user_text, assistant_text, extractor=self.extractor,
+                source=self._source(source), session_id=self.session_id,
+                inline=False)
         src = self._source(source)
         written, merged = [], []
         for text in (user_text, assistant_text):

@@ -102,6 +102,20 @@ Provider 每个 profile 使用独立 DB：`<hermes_home>/memories/ouroboros_mem.
 测试：`tests/test_self_zone.py`、`tests/test_preference_belief.py`、`tests/test_tier_gravity.py`、
 `tests/test_job_pump.py`、`tests/test_dream_cycle.py`、`tests/test_pre_retrieval.py`（28 项）。
 
+## 语义生产线（E3，默认关闭）
+
+- `intelligence/`：`contracts / fakes / vector_index / extractor / entities / pages / ingest`；核心无 LLM/网络调用。
+- 注入：`MemoryCore(..., embedder=..., extractor=..., reranker=...)` 或 `bind_intelligence()`。
+- 向量：`index_items()` + `SqliteBruteForceIndex`（float32 BLOB，<=20k，零依赖）；`model_id` 隔离，`content_hash` 失效跳过。
+- 混合检索：`query_hybrid_v2()` = lexical + vector + structured + entity graph，RRF 权重可配；任一通道失败 fail-open 到词法。
+- 抽取：`ingest_turn()` raw 先落库；候选必须 evidence 逐字可定位、confidence 达标、无 secret、authority=inferred、taint 继承；`ingest_runs` 幂等。
+- 实体图：`entity_lookup()` / `graph_expand()`；`as_of` 过滤关系有效期，tainted item 不进图扩展。
+- 页面：`rebuild_page()` 复用 `items`；证据必须 active；同证据/同内容幂等；证据失效 `page_is_stale()`。
+- Provider：`extractor=` 时 `sync_turn` 走 raw-first + extract job；`use_hybrid_v2=True` 时 prefetch 走 v2。
+
+测试：`tests/test_semantic_contracts.py`、`tests/test_vector_index.py`、`tests/test_extractor.py`、
+`tests/test_entity_graph.py`、`tests/test_pages.py`、`tests/test_provider_ingest.py`（30 项）。
+
 ## 测试
 
 ```bash

@@ -240,6 +240,75 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS ix_jobs_due ON jobs(status, run_at, priority);
 
+-- E3-1: optional vectors. float32 little-endian BLOB; model_id isolates spaces.
+CREATE TABLE IF NOT EXISTS item_vectors (
+  item_id      TEXT NOT NULL,
+  model_id     TEXT NOT NULL,
+  dim          INTEGER NOT NULL,
+  vector       BLOB NOT NULL,
+  content_hash TEXT NOT NULL,
+  created_at   REAL NOT NULL,
+  PRIMARY KEY (item_id, model_id)
+);
+CREATE INDEX IF NOT EXISTS ix_item_vectors_model ON item_vectors(model_id);
+
+-- E3-2: entity graph. refs stays item->item; these tables are entity->entity.
+CREATE TABLE IF NOT EXISTS entities (
+  id             TEXT PRIMARY KEY,
+  canonical_name TEXT NOT NULL,
+  entity_type    TEXT NOT NULL DEFAULT 'unknown',
+  aliases        TEXT NOT NULL DEFAULT '[]',
+  created_at     REAL NOT NULL,
+  updated_at     REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_entities_name_type
+  ON entities(canonical_name, entity_type);
+
+CREATE TABLE IF NOT EXISTS entity_mentions (
+  entity_id  TEXT NOT NULL,
+  item_id    TEXT NOT NULL,
+  surface    TEXT NOT NULL,
+  span_start INTEGER,
+  span_end   INTEGER,
+  confidence REAL NOT NULL DEFAULT 0.5,
+  created_at REAL NOT NULL,
+  PRIMARY KEY (entity_id, item_id, surface, span_start)
+);
+CREATE INDEX IF NOT EXISTS ix_mentions_item ON entity_mentions(item_id);
+
+CREATE TABLE IF NOT EXISTS entity_relations (
+  id             TEXT PRIMARY KEY,
+  from_entity    TEXT NOT NULL,
+  to_entity      TEXT NOT NULL,
+  relation       TEXT NOT NULL,
+  valid_from     REAL,
+  valid_to       REAL,
+  asserted_at    REAL NOT NULL,
+  confidence     REAL NOT NULL DEFAULT 0.5,
+  source_item_id TEXT,
+  provenance     TEXT,
+  UNIQUE(from_entity, to_entity, relation, asserted_at)
+);
+CREATE INDEX IF NOT EXISTS ix_relations_from ON entity_relations(from_entity);
+CREATE INDEX IF NOT EXISTS ix_relations_to ON entity_relations(to_entity);
+
+-- E3-2: idempotent extraction runs (audit, not truth).
+CREATE TABLE IF NOT EXISTS ingest_runs (
+  id             TEXT PRIMARY KEY,
+  turn_hash      TEXT NOT NULL,
+  extractor      TEXT NOT NULL,
+  model_id       TEXT NOT NULL,
+  prompt_version TEXT NOT NULL,
+  status         TEXT NOT NULL,
+  candidates     INTEGER NOT NULL DEFAULT 0,
+  written        INTEGER NOT NULL DEFAULT 0,
+  merged         INTEGER NOT NULL DEFAULT 0,
+  rejected       INTEGER NOT NULL DEFAULT 0,
+  detail         TEXT,
+  created_at     REAL NOT NULL,
+  UNIQUE(turn_hash, extractor, model_id, prompt_version)
+);
+
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts REAL NOT NULL, action TEXT NOT NULL,

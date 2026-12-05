@@ -120,12 +120,19 @@ def _transactional(fn):
 
 class MemoryCore:
     def __init__(self, db_path: str, *, clock=None, event_sink=None,
-                 trust_threshold: float = 0.5, config: dict | None = None) -> None:
+                 trust_threshold: float = 0.5, config: dict | None = None,
+                 embedder=None, extractor=None, vector_index=None,
+                 reranker=None) -> None:
         self.db_path = db_path
         self._clock = clock or time.time
         self._sink = event_sink
         self._trust_threshold = float(trust_threshold)
         self._config = dict(config or {})
+        # E3: optional host-injected intelligence. Default None = no change.
+        self._embedder = embedder
+        self._extractor = extractor
+        self._vector_index = vector_index
+        self._reranker = reranker
         self._slots_read: set[str] = set()
         self._store = Store(db_path)
         # 效用统计的内存缓存：`query` 是最热路径，每次读 JSON + 每次写 JSON
@@ -1600,6 +1607,21 @@ class MemoryCore:
                     self._jobs.finish(job["id"], {"ok": True})
                 elif kind == "dedupe":
                     self._jobs.finish(job["id"], {"deduped": 0})
+                elif kind == "extract_turn":
+                    from .intelligence.ingest import run_extract_job
+                    res = run_extract_job(self, payload)
+                    if res.get("ingest_status") == "failed":
+                        raise InvalidPayload(str(res.get("error") or "extract-failed"))
+                    self._jobs.finish(job["id"], res)
+                elif kind == "embed_item":
+                    res = self.index_items(payload.get("item_ids"))
+                    self._jobs.finish(job["id"], res)
+                elif kind == "rebuild_page":
+                    res = self.rebuild_page(
+                        str(payload.get("page_type") or "topic_summary"),
+                        str(payload.get("topic") or ""),
+                        evidence_ids=payload.get("evidence_ids"))
+                    self._jobs.finish(job["id"], res)
                 else:
                     raise InvalidPayload(f"unknown job kind: {kind}")
                 done += 1
@@ -1609,6 +1631,244 @@ class MemoryCore:
         return {"done": done, "failed": failed,
                 "elapsed_ms": round((time.monotonic() - start) * 1000.0, 1),
                 "stats": self._jobs.stats()}
+
+    # ------------------------------------------------------------ E3 intelligence
+    def bind_intelligence(self, *, embedder=None, extractor=None,
+                          vector_index=None, reranker=None) -> dict:
+        """Host injects the optional semantic components (no network in core)."""
+        if embedder is not None:
+            self._embedder = embedder
+        if extractor is not None:
+            self._extractor = extractor
+        if vector_index is not None:
+            self._vector_index = vector_index
+        if reranker is not None:
+            self._reranker = reranker
+        return {"embedder": self._embedder is not None,
+                "extractor": self._extractor is not None,
+                "vector_index": self._vector_index is not None,
+                "reranker": self._reranker is not None}
+
+    def _vector(self):
+        if self._vector_index is not None:
+            return self._vector_index
+        if self._embedder is None:
+            return None
+        from .intelligence.vector_index import SqliteBruteForceIndex
+        spec = self._embedder.spec
+        self._vector_index = SqliteBruteForceIndex(
+            self._store, dim=int(spec.dim), model_id=str(spec.model_id))
+        return self._vector_index
+
+    def index_items(self, item_ids: list[str] | None = None, *,
+                    model_id: str | None = None) -> dict:
+        """Embed and upsert item vectors. Explicit opt-in; never on write path."""
+        if not bool(self._slot("intelligence_enabled", False)):
+            return {"indexed": 0, "reason": "intelligence-disabled"}
+        if self._embedder is None:
+            return {"indexed": 0, "reason": "no-embedder"}
+        spec = self._embedder.spec
+        mid = str(model_id or spec.model_id)
+        if item_ids is None:
+            items = self._store.all_items(include_metric=False, exclude_archived=True)
+        else:
+            items = [it for it in (self._store.get(str(i)) for i in item_ids) if it]
+        indexed = 0
+        try:
+            for start in range(0, len(items), 32):
+                batch = items[start:start + 32]
+                vecs = self._embedder.embed([str(it.get("content") or "") for it in batch])
+                if len(vecs) != len(batch):
+                    raise ValueError("embedder returned wrong batch size")
+                for it, vec in zip(batch, vecs):
+                    if len(vec) != int(spec.dim):
+                        raise ValueError(f"dim mismatch: {len(vec)} != {spec.dim}")
+                    self._vector().upsert(str(it["id"]), vec, model_id=mid,
+                                          content_hash=str(it.get("hash") or ""),
+                                          ts=self._clock())
+                    indexed += 1
+        except Exception as ex:  # noqa: BLE001 — host failure must not break core
+            try:
+                self.record_effect("intelligence.embed", None,
+                                   execution_mode="batch",
+                                   effect_status="exception",
+                                   detail={"error": f"{type(ex).__name__}: {ex}"})
+            except Exception:
+                pass
+            return {"indexed": indexed, "error": f"{type(ex).__name__}: {ex}"}
+        return {"indexed": indexed, "model_id": mid}
+
+    def _active(self, item_id: str, *, as_of: float | None, scope: str | None,
+                safe: bool) -> dict | None:
+        it = self._store.get(str(item_id))
+        if it is None or it.get("tier") == "archived":
+            return None
+        at = float(as_of if as_of is not None else self._clock())
+        if it.get("valid_to") is not None and float(it["valid_to"]) <= at:
+            return None
+        if scope is not None and str(it.get("scope") or "default") != str(scope):
+            return None
+        if safe and int(it.get("tainted") or 0):
+            return None
+        return it
+
+    def query_hybrid_v2(self, q: str, k: int = 8, *, as_of: float | None = None,
+                        scope: str | None = None, safe: bool = True,
+                        weights: dict | None = None, rerank: bool = False,
+                        return_meta: bool = False):
+        """Lexical + vector + structured + entity graph, fused with RRF.
+
+        Any optional channel failing is skipped (fail-open); lexical always runs.
+        """
+        if (not bool(self._slot("intelligence_enabled", False)
+                     or self._embedder is not None)
+                or self._embedder is None):
+            return self.query(q, k=k, as_of=as_of, scope=scope, safe=safe)
+        from .retrieval import rrf_fuse
+        w = {"lexical": 0.40, "vector": 0.40, "structured": 0.10, "graph": 0.10}
+        if isinstance(weights, dict):
+            w.update({str(x): float(y) for x, y in weights.items()})
+        channels, rankings, by_id = [], [], {}
+        lexical = self.query(q, k=max(k, 16), as_of=as_of, scope=scope,
+                             safe=safe, track=False, record_event=False)
+        if lexical:
+            channels.append("lexical")
+            rankings.append([h["item"]["id"] for h in lexical])
+            for h in lexical:
+                by_id.setdefault(h["item"]["id"], h)
+        vector_hits = []
+        try:
+            qv = self._embedder.embed([str(q or "")])[0]
+            vi = self._vector()
+            if vi is not None:
+                vector_hits = vi.search(qv, k=max(k * 2, 16),
+                                        model_id=self._embedder.spec.model_id)
+        except Exception as ex:  # noqa: BLE001 — vector is optional
+            try:
+                self.record_effect("intelligence.vector", None,
+                                   execution_mode="query",
+                                   effect_status="exception",
+                                   detail={"error": f"{type(ex).__name__}: {ex}"})
+            except Exception:
+                pass
+            vector_hits = []
+        vrows = []
+        for vh in vector_hits:
+            it = self._active(vh.item_id, as_of=as_of, scope=scope, safe=safe)
+            if it is None:
+                continue
+            meta = self._store._conn.execute(
+                "SELECT content_hash FROM item_vectors WHERE item_id=? AND model_id=?",
+                (vh.item_id, self._embedder.spec.model_id)).fetchone()
+            if meta is None or str(meta["content_hash"]) != str(it.get("hash") or ""):
+                continue
+            hit = {"item": it, "score": float(vh.score),
+                   "breakdown": {"vector": float(vh.score), "fusion": "rrf"}}
+            vrows.append(hit)
+            by_id.setdefault(it["id"], hit)
+        if vrows:
+            channels.append("vector")
+            rankings.append([h["item"]["id"] for h in vrows])
+        # structured exact channel (slot / structured text)
+        toks = [t for t in str(q or "").lower().split() if t]
+        srows = []
+        if toks:
+            for it in self._store.all_items(include_metric=False, exclude_archived=True,
+                                            as_of=as_of, include_invalid=False):
+                if scope is not None and str(it.get("scope") or "default") != str(scope):
+                    continue
+                blob = (str(it.get("slot") or "") + " " +
+                        json.dumps(it.get("structured") or {}, ensure_ascii=False)).lower()
+                if any(t in blob for t in toks):
+                    hit = {"item": it, "score": 1.0,
+                           "breakdown": {"structured": 1.0, "fusion": "rrf"}}
+                    srows.append(hit)
+                    by_id.setdefault(it["id"], hit)
+        if srows:
+            channels.append("structured")
+            rankings.append([h["item"]["id"] for h in srows[:max(k, 16)]])
+        # entity graph channel: expand from lexical seeds
+        grows = []
+        try:
+            from .intelligence.entities import EntityGraph
+            seeds = [h["item"]["id"] for h in lexical[:5]]
+            for row in EntityGraph(self).expand(seeds, hops=1, as_of=as_of):
+                it = self._active(row["item_id"], as_of=as_of, scope=scope, safe=safe)
+                if it is None:
+                    continue
+                hit = {"item": it, "score": float(row.get("score") or 0.5),
+                       "breakdown": {"graph": float(row.get("score") or 0.5),
+                                     "via_entity": row.get("via_entity"),
+                                     "hop": row.get("hop"), "fusion": "rrf"}}
+                grows.append(hit)
+                by_id.setdefault(it["id"], hit)
+        except Exception:
+            grows = []
+        if grows:
+            channels.append("graph")
+            rankings.append([h["item"]["id"] for h in grows])
+        if not channels:
+            return self.query(q, k=k, as_of=as_of, scope=scope, safe=safe)
+        ws = [w.get(name, 0.0) for name in channels]
+        fused = rrf_fuse(rankings, weights=ws)
+        out = []
+        for iid, score in fused.items():
+            h = by_id.get(iid)
+            if h is None:
+                continue
+            h = dict(h)
+            h["score"] = round(float(score), 6)
+            bd = dict(h.get("breakdown") or {})
+            bd["fusion"] = "rrf"
+            bd["channels"] = list(channels)
+            h["breakdown"] = bd
+            out.append(h)
+        out.sort(key=lambda h: (-h["score"], h["item"]["id"]))
+        if rerank and self._reranker is not None:
+            try:
+                out = self._reranker.rerank(str(q or ""), out, k=k)
+            except Exception:
+                pass
+        out = out[:int(k)]
+        rid = self._record_event(q, k, out, "hybrid_v2", scope=scope,
+                                 route_stats={"weights": w, "channels": channels})
+        if return_meta:
+            return {"hits": out, "recall_id": rid, "channels": channels,
+                    "weights": w}
+        return out
+
+    def entity_lookup(self, name: str, *, entity_type: str | None = None,
+                      as_of: float | None = None) -> list[dict]:
+        from .intelligence.entities import EntityGraph
+        return EntityGraph(self).lookup(name, entity_type=entity_type, as_of=as_of)
+
+    def graph_expand(self, item_ids: list[str], *, hops: int = 1,
+                     as_of: float | None = None) -> list[dict]:
+        from .intelligence.entities import EntityGraph
+        out = []
+        for row in EntityGraph(self).expand(item_ids, hops=hops, as_of=as_of):
+            it = self._active(row["item_id"], as_of=as_of, scope=None, safe=True)
+            if it is None:
+                continue
+            out.append({**row, "item": it})
+        return out
+
+    def ingest_turn(self, user_text: str | None, assistant_text: str | None, *,
+                    extractor=None, source: dict | None = None,
+                    session_id: str | None = None, inline: bool = False) -> dict:
+        from .intelligence.ingest import Ingestor
+        if extractor is not None:
+            self._extractor = extractor
+        return Ingestor(self, extractor=extractor or self._extractor).ingest_turn(
+            user_text, assistant_text, extractor=extractor or self._extractor,
+            source=source, session_id=session_id, inline=inline)
+
+    def rebuild_page(self, page_type: str, topic: str, *,
+                     evidence_ids: list[str] | None = None,
+                     content: str | None = None) -> dict:
+        from .intelligence.pages import rebuild_page as _rebuild
+        return _rebuild(self, page_type, topic,
+                        evidence_ids=evidence_ids, content=content)
 
     def chunks(self) -> list[dict]:
         """巩固产出的 chunk 行（只读）。给 `core_evolution.profile` 的召回口径用。"""

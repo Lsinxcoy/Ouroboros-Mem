@@ -246,7 +246,8 @@ _DIRECT_TYPES = {"user", "human", "operator", "owner", "direct", "interaction", 
 _TOOL_TYPES = {"tool", "env", "environment", "file", "code", "test", "sandbox",
                "measure", "hermes_legacy", "hermes_memory_tool"}
 _INFERRED_TYPES = {"model", "llm", "inference", "reflection", "genesis", "evolution",
-                   "agent", "self", "derived", "web", "document", "external", "tentacle"}
+                   "agent", "self", "derived", "web", "document", "external", "tentacle",
+                   "extraction", "consolidation", "dream", "page_rebuild"}
 
 
 def authority_of(source_type: str, trust: float = 0.5) -> str:
