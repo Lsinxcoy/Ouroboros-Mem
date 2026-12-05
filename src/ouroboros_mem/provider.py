@@ -10,12 +10,17 @@ from __future__ import annotations
 
 class MemoryProvider:
     def __init__(self, core, *, k: int = 5, session_id: str | None = None,
-                 source_type: str = "interaction", trust: float = 0.9) -> None:
+                 source_type: str = "interaction", trust: float = 0.9,
+                 attribute: bool = True) -> None:
         self.core = core
         self.k = int(k)
         self.session_id = session_id
         self.source_type = str(source_type)
         self.trust = float(trust)
+        # E0-2: prefetch content is injected into the host context, so the
+        # delivered ids count as used. Actual usefulness is still recorded via
+        # core.record_utility(query_id=...).
+        self.attribute = bool(attribute)
 
     def _source(self, override: dict | None = None) -> dict:
         base = {"type": self.source_type, "trust": self.trust,
@@ -26,14 +31,26 @@ class MemoryProvider:
         return base
 
     def prefetch(self, query: str, k: int | None = None, **kwargs) -> list[dict]:
-        """Return context candidates for the next turn. Empty query => []."""
+        """Return context candidates for the next turn. Empty query => [].
+
+        E0-2: query without touching candidates, then attribute exactly the
+        delivered ids. One prefetch = one recall event.
+        """
         q = str(query or "").strip()
         if not q:
             return []
+        kwargs.pop("return_meta", None)
+        kwargs.pop("track", None)
         kwargs.setdefault("safe", True)
-        kwargs.setdefault("track", True)
         kwargs.setdefault("review_budget", 0)
-        return self.core.query(q, k=int(k or self.k), **kwargs)
+        res = self.core.query(q, k=int(k or self.k), track=False,
+                              return_meta=True, **kwargs)
+        hits = res["hits"]
+        if self.attribute:
+            self.core.attribute_recall(
+                res.get("recall_id") or res.get("query_id"),
+                [h["item"]["id"] for h in hits])
+        return hits
 
     def sync_turn(self, user_text: str | None = None,
                   assistant_text: str | None = None, *,

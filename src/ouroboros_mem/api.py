@@ -16,6 +16,7 @@ from .diversity import dpp_order
 from .effects import EffectLedger
 from .expansion import expand_terms
 from .hash import content_hash, normalize
+from .measure import RecallLedger, events_enabled, suppress_events
 from .procedure_executor import collect_procedure_probes
 from .provenance import ProvenanceLedger
 from .queue import ImportanceQueue
@@ -144,6 +145,8 @@ class MemoryCore:
         self._provenance = ProvenanceLedger(self._store)
         self._effects = EffectLedger(self._store, clock=self._clock)
         self._route_stats: dict = {"calls": 0, "channels": {}, "last": None}
+        # E0-1: recall event ledger. Pure measurement; never changes ranking.
+        self._recall_ledger = RecallLedger(self._store, clock=self._clock)
 
     # ---------------------------------------------------------------- 槽位
     def _slot(self, key: str, default):
@@ -1059,7 +1062,9 @@ class MemoryCore:
         self._util_pending = 0
 
     def record_utility(self, item_ids: list[str], *, helpful: bool = True,
-                       query_id: str | None = None) -> dict:
+                       query_id: str | None = None,
+                       effect: float | None = None,
+                       status: str | None = None) -> dict:
         """回填「被检索后是否有用」。消费方在任务结束后调用。  # paper:2611.21478 §3
 
         P1-3：传 `query_id` 时只允许回填**本次检索真正交付**的 id（否证
@@ -1078,7 +1083,66 @@ class MemoryCore:
             if helpful:
                 rec["helpful"] = int(rec.get("helpful") or 0) + 1
         self._save_utility(data)
+        if query_id is not None:
+            try:
+                self._recall_ledger.mark_effect(
+                    str(query_id), effect,
+                    str(status or ("helpful" if helpful else "unhelpful")))
+            except Exception:
+                pass
         return {"updated": len(item_ids), "helpful": bool(helpful)}
+
+    # ------------------------------------------------------------ E0 measurement
+    def attribute_recall(self, recall_id: str, used_ids: list[str]) -> dict:
+        """Mark one recall as used; only ``used_ids`` get access. Idempotent."""
+        return self._recall_ledger.attribute(str(recall_id), list(used_ids))
+
+    def retrieval_stats(self, *, mode: str | None = None,
+                        since: float | None = None) -> dict:
+        """Recall-side metrics. Rates are ``None`` when the denominator is 0."""
+        return self._recall_ledger.stats(mode=mode, since=since)
+
+    def retrieval_events(self, *, limit: int = 100,
+                         mode: str | None = None) -> list[dict]:
+        return self._recall_ledger.entries(limit=limit, mode=mode)
+
+    def write_stats(self, *, hours: int = 24) -> dict:
+        """Write amplification split: raw turns vs derived memories."""
+        rows = self._store.all_items(include_metric=True)
+        raw_types = {"interaction", "user_message", "operator", "maintainer"}
+        by_source: dict[str, int] = {}
+        raw = derived = 0
+        for r in rows:
+            st = str(r.get("source_type") or "unknown")
+            by_source[st] = by_source.get(st, 0) + 1
+            if st in raw_types:
+                raw += 1
+            else:
+                derived += 1
+        total = len(rows)
+        since = self._clock() - float(hours) * 3600.0
+        writes = merges = 0
+        for a in self._store.audit_since(since):
+            if a.get("action") != "write":
+                continue
+            writes += 1
+            try:
+                detail = json.loads(a.get("detail") or "{}")
+            except Exception:
+                detail = {}
+            if detail.get("status") == "merged":
+                merges += 1
+        return {
+            "total": total,
+            "by_source_type": by_source,
+            "raw_count": raw,
+            "derived_count": derived,
+            "derived_ratio": (derived / total) if total else None,
+            f"writes_{int(hours)}h": writes,
+            f"merges_{int(hours)}h": merges,
+            "gate_accept": None,
+            "gate_reject": None,
+        }
 
     def chunks(self) -> list[dict]:
         """巩固产出的 chunk 行（只读）。给 `core_evolution.profile` 的召回口径用。"""
@@ -1117,12 +1181,12 @@ class MemoryCore:
             extras=extras,
         )
         try:
-            strategy = get_strategy(canonical)
-            res = strategy.run(self, req)
-            if not isinstance(res, RecallResult):
-                res = RecallResult(hits=list(res or []))
-            res.meta.setdefault("mode", canonical)
-            return res
+            # E0-1: nested query calls must not write one event per strategy.
+            with suppress_events():
+                strategy = get_strategy(canonical)
+                res = strategy.run(self, req)
+                if not isinstance(res, RecallResult):
+                    res = RecallResult(hits=list(res or []))
         except Exception as exc:  # noqa: BLE001 — fail-open 是契约
             allowed = {"filters", "levels", "review_budget", "track", "as_of",
                        "include_invalid", "expand", "reserve_slots", "safe",
@@ -1139,12 +1203,39 @@ class MemoryCore:
                 qkw["as_of"] = req.as_of
             qkw["safe"] = req.safe
             qkw["unit"] = req.unit
-            hits = self.query(req.q, req.k, **qkw)
-            return RecallResult(
+            with suppress_events():
+                hits = self.query(req.q, req.k, **qkw)
+            res = RecallResult(
                 hits=hits,
                 meta={"mode": canonical, "degraded": True,
                       "error": type(exc).__name__, "detail": str(exc)[:120]},
             )
+        res.meta.setdefault("mode", canonical)
+        res.meta.setdefault("degraded", False)
+        now = self._clock()
+        qid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
+        ids = [h.get("item", {}).get("id") for h in res.hits
+               if isinstance(h, dict) and h.get("item")]
+        scores = [round(float(h.get("score", 0.0)), 6) for h in res.hits
+                  if isinstance(h, dict)]
+        try:
+            self._recall_ledger.record(
+                recall_id=qid, ts=now, query=req.q,
+                mode=f"recall:{canonical}", scope=req.scope, k=req.k,
+                n_hits=len(res.hits), selected_ids=ids, scores=scores,
+                zero_result=(len(res.hits) == 0),
+                route_stats={"degraded": bool(res.meta.get("degraded"))},
+            )
+        except Exception as ex:  # noqa: BLE001 — measurement fail-open
+            try:
+                self.record_effect("recall.event", None,
+                                   execution_mode="measurement",
+                                   effect_status="exception",
+                                   detail={"error": f"{type(ex).__name__}: {ex}"})
+            except Exception:
+                pass
+        res.meta["recall_id"] = qid
+        return res
 
     def query(self, q: str, k: int = 8, filters: dict | None = None,
               levels: tuple[str, ...] | None = None,
@@ -1167,7 +1258,9 @@ class MemoryCore:
               trace: bool = False,
               trace_meta: dict | None = None,
               diversity: bool = False,
-              diversity_top_n: int = 32):
+              diversity_top_n: int = 32,
+              record_event: bool = True,
+              event_mode: str | None = None):
         """`track=False` = **只读查询**：不写 last_access / access_count / 复核队列。
 
         评测必须只读（T27 ⑤）：实测同一 cfg、同一库连跑两次得 1.0 与 0.923 ——
@@ -1328,20 +1421,8 @@ class MemoryCore:
                 h["breakdown"]["violation"] = "superseded"
                 h["score"] = round(h["score"] * SUPERSEDE_FACTOR, 4)
         hits.sort(key=lambda x: (-x["score"], x["item"]["id"]))
-        util_dirty = False
-        for h in hits[:k]:
-            if track:
-                self._store.touch(h["item"]["id"], now, float(h["item"]["importance"]))
-                # 检索次数计入效用分母；有用性由 record_utility 回填。
-                rec = util.setdefault(h["item"]["id"], {"retrieved": 0, "helpful": 0})
-                rec["retrieved"] = int(rec.get("retrieved") or 0) + 1
-                util_dirty = True
-        if util_dirty:
-            # 节流：每 20 次查询落一次盘。每次查询都写 JSON 会把 P95 抬高，
-            # 让「+20ms 的退化 patch」过不了副指标门（实测过一次假 PASS）。
-            self._util_pending += 1
-            if self._util_pending >= 20:
-                self._save_utility({"items": util})
+        # E0-2: access is attributed to delivered hits after budget/assemble,
+        # not to candidates that may never reach the caller.
         # 复核预算花在**能改变排序**的候选上（`2210.03822` 的 margin）。
         # 只在返回的 k 条里挑 —— 排在第 k 名之外的条目翻不上来，复核也没有意义。
         if review_budget and review_budget > 0 and track:
@@ -1391,6 +1472,43 @@ class MemoryCore:
                 used += cost
             out, budget_used = packed, used
         qid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
+        # E0-1: one event per user-level query. Measurement failure must not
+        # break retrieval.
+        if (record_event and bool(self._slot("recall_events", True))
+                and events_enabled()):
+            try:
+                self._recall_ledger.record(
+                    recall_id=qid, ts=now, query=q,
+                    mode=str(event_mode or "query"), scope=scope, k=k,
+                    n_hits=len(out),
+                    selected_ids=[h["item"]["id"] for h in out],
+                    scores=[round(float(h.get("score", 0.0)), 6) for h in out],
+                    zero_result=(len(out) == 0),
+                    budget_used=budget_used,
+                    dropped=dropped_for_budget,
+                    route_stats=(self._route_stats.get("last")
+                                 if fusion == "rrf" else None),
+                )
+            except Exception as ex:  # noqa: BLE001 — fail-open by contract
+                try:
+                    self.record_effect(
+                        "recall.event", None, execution_mode="measurement",
+                        effect_status="exception",
+                        detail={"error": f"{type(ex).__name__}: {ex}"})
+                except Exception:
+                    pass
+        # E0-2: delivered hits get access; candidates that never reached the
+        # caller no longer inflate access_count.
+        if track:
+            for h in out:
+                iid = h["item"]["id"]
+                self._store.touch(iid, now, float(h["item"]["importance"]))
+                rec = util.setdefault(iid, {"retrieved": 0, "helpful": 0})
+                rec["retrieved"] = int(rec.get("retrieved") or 0) + 1
+            # 节流：每 20 次查询落一次盘。每次查询都写 JSON 会把 P95 抬高。
+            self._util_pending += 1
+            if self._util_pending >= 20:
+                self._save_utility({"items": util})
         trace_id = None
         if trace:
             tmeta = dict(trace_meta or {})
@@ -1430,6 +1548,7 @@ class MemoryCore:
                                       or h["item"].get("polarity") == -1],
                 "vetoed": [h for h in out if h.get("superseded_by")],
                 "query_id": qid,
+                "recall_id": qid,
                 "trace_id": trace_id,
                 "safe": bool(safe),
                 "scope": scope,
@@ -1445,6 +1564,35 @@ class MemoryCore:
         kwargs["return_meta"] = True
         return self.query(q, **kwargs)
 
+    def _record_event(self, q: str, k: int, out: list[dict], mode: str,
+                      *, scope: str | None = None,
+                      route_stats: dict | None = None,
+                      budget_used: int | None = None,
+                      dropped: int = 0) -> str | None:
+        """Record one wrapper-level event; never break the query path."""
+        if not bool(self._slot("recall_events", True)) or not events_enabled():
+            return None
+        now = self._clock()
+        rid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
+        ids = [h["item"]["id"] for h in out]
+        try:
+            self._recall_ledger.record(
+                recall_id=rid, ts=now, query=q, mode=str(mode), scope=scope,
+                k=int(k), n_hits=len(out), selected_ids=ids,
+                scores=[round(float(h.get("score", 0.0)), 6) for h in out],
+                zero_result=(len(out) == 0), budget_used=budget_used,
+                dropped=dropped, route_stats=route_stats)
+        except Exception as ex:  # noqa: BLE001 — measurement fail-open
+            try:
+                self.record_effect("recall.event", None,
+                                   execution_mode="measurement",
+                                   effect_status="exception",
+                                   detail={"error": f"{type(ex).__name__}: {ex}"})
+            except Exception:
+                pass
+            return None
+        return rid
+
     def query_fused(self, q: str, channels: tuple[str, ...] = ("item", "chunk"),
                     k: int = 8, **kwargs) -> list[dict]:
         """P1-5：跨层 RRF 融合（`2606.06473`：按名次，不按分数）。
@@ -1457,8 +1605,9 @@ class MemoryCore:
         for level in channels:
             args = dict(kwargs)
             args.pop("levels", None)
+            args.pop("record_event", None)
             res = self.query(q, k=max(k, 32), levels=(level,), track=False,
-                             return_meta=False, **args)
+                             return_meta=False, record_event=False, **args)
             rankings.append([h["item"]["id"] for h in res])
             for h in res:
                 by_id.setdefault(h["item"]["id"], h)
@@ -1475,6 +1624,7 @@ class MemoryCore:
             h["breakdown"]["channels"] = list(channels)
             out.append(h)
         out.sort(key=lambda h: (-h["score"], h["item"]["id"]))
+        self._record_event(q, k, out[:k], "fused")
         return out[:k]
 
     def _record_routes(self, channels: list[str], rankings: list[list[str]],
@@ -1546,6 +1696,7 @@ class MemoryCore:
         args.pop("return_meta", None)
         args.setdefault("track", False)
         args.setdefault("review_budget", 0)
+        args["record_event"] = False
         n = max(k, 32)
         lexical = self.query(q, k=n, relevance_mode="bigram", **args)
         bm25 = self.query(q, k=n, relevance_mode="bm25", **args)
@@ -1606,6 +1757,7 @@ class MemoryCore:
         out = self._fresh_quota(out, k, int(fq or 0))
         meta = self._record_routes(channels, rankings,
                                    {h["item"]["id"] for h in out[:k]})
+        self._record_event(q, k, out[:k], "hybrid", route_stats=meta)
         if return_meta:
             return {"hits": out[:k], "route_meta": meta}
         return out[:k]
@@ -1619,8 +1771,10 @@ class MemoryCore:
         args = dict(kwargs)
         args.pop("track", None)
         args.pop("return_meta", None)
+        args["record_event"] = False
         base = self.query(q, k=max(k, 32), track=False, **args)
         if not base:
+            self._record_event(q, k, [], "expanded")
             return []
         try:
             from .bm25 import CorpusStats
@@ -1645,8 +1799,11 @@ class MemoryCore:
                     clone["breakdown"]["expansion"] = True
                     clone["breakdown"]["expansion_term"] = term
                     extra.append(clone)
-            return (base + extra)[:k]
+            out = (base + extra)[:k]
+            self._record_event(q, k, out, "expanded")
+            return out
         except Exception:
+            self._record_event(q, k, base[:k], "expanded")
             return base[:k]
 
     def query_diverse(self, q: str, k: int = 8, **kwargs) -> list[dict]:
@@ -1687,13 +1844,18 @@ class MemoryCore:
                 "parents": parents, "items": items, "level": "chunk"}
 
     def assemble_context(self, q: str, *, budget_tokens: int = 1000,
-                         fmt: str = "text", **kwargs) -> dict:
+                         fmt: str = "text", attribute: bool = True,
+                         **kwargs) -> dict:
         """P3-3：确定性上下文装配器（`2606.17016` 稳定前缀 / `2309.02427` 工作记忆视图）。
 
         同一状态同一查询 → 字节一致（stable id 排序）；预算按估算 token 打包，
         溢出时返回 dropped 收据，不无声截断。
+
+        E0-2：`attribute=True` 时只对**真正进入上下文**的 id 记 access，
+        候选/被预算丢弃的条目不记。
         """
         import hashlib
+        kwargs.setdefault("track", False)
         res = self.query_ex(q, k=kwargs.pop("k", 16), **kwargs)
         candidates = sorted(res["hits"], key=lambda h: str(h["item"]["id"]))
         # 分层：先 chunk 摘要，再 item 原文；同层按 id 稳定排序
@@ -1709,13 +1871,18 @@ class MemoryCore:
             used += cost
         chosen.sort(key=lambda h: (0 if h["item"].get("kind") == "chunk" else 1,
                                    str(h["item"]["id"])))
+        used_ids = [h["item"]["id"] for h in chosen]
+        if attribute:
+            self.attribute_recall(res.get("query_id"), used_ids)
         lines = [f"[{h['item'].get('kind')}:{h['item']['id']}] {h['item'].get('content')}"
                  for h in chosen]
         text = "\n".join(lines)
-        return {"text": text, "ids": [h["item"]["id"] for h in chosen],
+        return {"text": text, "ids": used_ids,
                 "token_estimate": used, "dropped": dropped,
                 "context_key": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
-                "query_id": res.get("query_id")}
+                "query_id": res.get("query_id"),
+                "recall_id": res.get("recall_id") or res.get("query_id"),
+                "used_ids": used_ids}
 
     @staticmethod
     def _assemble(hits: list[dict], k: int, reserve_slots: int | None) -> list[dict]:
@@ -2412,11 +2579,29 @@ class MemoryCore:
 
     def stats(self) -> dict:
         rows = self._store.all_items()
-        by_kind, by_tier = {}, {}
+        by_kind, by_tier, by_source = {}, {}, {}
+        raw_types = {"interaction", "user_message", "operator", "maintainer"}
+        raw = derived = 0
         for it in rows:
             by_kind[it["kind"]] = by_kind.get(it["kind"], 0) + 1
             by_tier[it["tier"]] = by_tier.get(it["tier"], 0) + 1
-        return {"count": len(rows), "by_kind": by_kind, "by_tier": by_tier}
+            st = str(it.get("source_type") or "unknown")
+            by_source[st] = by_source.get(st, 0) + 1
+            if st in raw_types:
+                raw += 1
+            else:
+                derived += 1
+        total = len(rows)
+        ws = self.write_stats(hours=24)
+        return {"count": total, "by_kind": by_kind, "by_tier": by_tier,
+                "by_source_type": by_source,
+                "raw_count": raw, "derived_count": derived,
+                "derived_ratio": (derived / total) if total else None,
+                "writes_24h": ws["writes_24h"],
+                "merges_24h": ws["merges_24h"],
+                "gate_accept": ws["gate_accept"],
+                "gate_reject": ws["gate_reject"],
+                "retrieval": self.retrieval_stats()}
 
     # ---------------------------------------------------------------- provider
     def list_items(self, *, scope: str | None = None, limit: int | None = None,

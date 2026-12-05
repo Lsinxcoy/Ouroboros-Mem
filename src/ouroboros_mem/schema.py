@@ -154,6 +154,31 @@ CREATE INDEX IF NOT EXISTS ix_effects_name ON mechanism_effects(name, ts);
 CREATE INDEX IF NOT EXISTS ix_effects_pair ON mechanism_effects(pair_id);
 
 
+-- E0-1: recall event ledger. Queryable measurement, additive only.
+-- `used_ids` NULL = not attributed yet; `[]` = attributed with zero use.
+CREATE TABLE IF NOT EXISTS recall_events (
+  recall_id          TEXT PRIMARY KEY,
+  ts                 REAL NOT NULL,
+  query              TEXT NOT NULL,
+  query_hash         TEXT NOT NULL,
+  mode               TEXT NOT NULL DEFAULT 'query',
+  scope              TEXT,
+  k                  INTEGER NOT NULL,
+  n_hits             INTEGER NOT NULL,
+  selected_ids       TEXT NOT NULL DEFAULT '[]',
+  scores             TEXT NOT NULL DEFAULT '[]',
+  used_ids           TEXT,
+  zero_result        INTEGER NOT NULL DEFAULT 0,
+  budget_used        INTEGER,
+  dropped_for_budget INTEGER NOT NULL DEFAULT 0,
+  route_stats        TEXT,
+  later_effect       REAL,
+  effect_status      TEXT,
+  created_at         REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_recall_events_ts ON recall_events(ts);
+CREATE INDEX IF NOT EXISTS ix_recall_events_mode ON recall_events(mode, ts);
+
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts REAL NOT NULL, action TEXT NOT NULL,

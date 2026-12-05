@@ -66,6 +66,19 @@ Hermes 原生 `MemoryProvider` 插件在 `integrations/hermes_memory_provider/`�
 
 Provider 每个 profile 使用独立 DB：`<hermes_home>/memories/ouroboros_mem.db`；工具名 `ouro_memory_*`。
 
+## 召回测量（E0）
+
+召回事件账与写放大分账，**默认开启、不改变排序**：
+
+- `retrieval_stats()` — `n_retrievals / hit_rate / zero_rate / used_rate / by_mode`；分母为 0 返回 `None`，不填 0。
+- `retrieval_events()` — 每条召回的 `query/mode/selected_ids/scores/used_ids/zero_result/dropped`。
+- `write_stats()` — raw turn 与派生记忆分账、写入/合并数。
+- `assemble_context()` 默认只对真正进入上下文的 id 记 access；`attribute_recall()` 幂等。
+- 关闭开关：`MemoryCore(..., config={"recall_events": False})`。
+
+测试：`tests/test_recall_events.py`、`tests/test_access_attribution.py`、
+`tests/test_retrieval_stats.py`、`tests/test_write_amplification.py`（20 项）。
+
 ## 测试
 
 ```bash
