@@ -116,6 +116,16 @@ Provider 每个 profile 使用独立 DB：`<hermes_home>/memories/ouroboros_mem.
 测试：`tests/test_semantic_contracts.py`、`tests/test_vector_index.py`、`tests/test_extractor.py`、
 `tests/test_entity_graph.py`、`tests/test_pages.py`、`tests/test_provider_ingest.py`（30 项）。
 
+## 评测与默认裁决（E4）
+
+- `intelligence/bench.py`：`load_cases()`（JSON/JSONL，兼容 LoCoMo/LongMemEval 字段）、`run()`、`compare()`、`report()`。
+- 指标：top1 / recall@5 / MRR / abstention precision / context tokens / p50 / p95 / DB bytes；无标签一律 `None`，不填 0。
+- 门禁：heldout 上 recall@5 的 95% bootstrap CI 不跨 0，且 p95 ≤ baseline×2；否则保持 opt-in。
+- 实跑（local development corpus 40 条 heldout + `FakeEmbedder`）：baseline recall@5 `0.750`，hybrid `0.725`，delta `-0.025`，CI `[-0.125, 0.05]`，p95 ratio `1.158` → **eligible=false**。
+- 裁决：**不切换默认**；报告见 `docs/BENCH_REPORT.md`。接真实 embedding 并跑标准 heldout 后才可重评。
+
+测试：`tests/test_benchmark.py`、`tests/test_defaults_unchanged.py`（10 项）。
+
 ## 测试
 
 ```bash
