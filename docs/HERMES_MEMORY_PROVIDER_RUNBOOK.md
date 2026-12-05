@@ -78,6 +78,10 @@ hermes gateway status
 hermes memory status
 ```
 
+> 在 Hermes 会话内执行时，`hermes gateway restart` 会被
+> `_refuse_from_inside_gateway` 拒绝（防重启循环）。此时在聊天里发 `/restart`：
+> 它是 drain-aware 的，等当前回合/后台工作结束后再重启，不会中断正在进行的对话。
+
 `hermes memory status` 应显示 provider `ouroboros-mem` 为 active。
 
 ## 5. 验收
