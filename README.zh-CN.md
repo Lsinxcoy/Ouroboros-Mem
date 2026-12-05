@@ -200,7 +200,7 @@ src/ouroboros_mem/
   lifecycle.py        gravity、SELF 保护、维护
   jobs.py             幂等 job 队列
   intelligence/       可选 embedder/extractor/vector/entity/page 层
-  recall/             19 种召回策略
+  recall/             16 种召回模式
   mcp_server.py       MCP stdio server
   rest.py             loopback REST API
 tests/                355 项测试

@@ -212,7 +212,7 @@ src/ouroboros_mem/
   lifecycle.py        gravity, SELF protection, maintenance
   jobs.py             idempotent job queue
   intelligence/       optional embedder/extractor/vector/entity/page layer
-  recall/             19 recall strategies
+  recall/             16 recall modes
   mcp_server.py       MCP stdio server
   rest.py             loopback REST API
 tests/                355 tests
