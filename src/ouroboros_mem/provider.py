@@ -7,6 +7,22 @@ that a host can call at prefetch / turn end / session end.
 """
 from __future__ import annotations
 
+NO_RETRIEVE_PATTERNS = ("你好", "谢谢", "在吗", "收到", "ok", "继续")
+RETRIEVE_PATTERNS = ("之前", "上次", "记得", "历史", "偏好", "我说过", "recall")
+
+
+def should_retrieve(query: str, *, history_tokens: int = 0) -> tuple[bool, str]:
+    """Deterministic pre-retrieval decision; no LLM and no network."""
+    q = str(query or "").strip()
+    if not q:
+        return False, "empty"
+    low = q.lower()
+    if any(p in q or p in low for p in RETRIEVE_PATTERNS):
+        return True, "history-pattern"
+    if len(q) < 12 and any(p in q or p in low for p in NO_RETRIEVE_PATTERNS):
+        return False, "greeting"
+    return True, "default"
+
 
 class MemoryProvider:
     def __init__(self, core, *, k: int = 5, session_id: str | None = None,
@@ -39,6 +55,11 @@ class MemoryProvider:
         q = str(query or "").strip()
         if not q:
             return []
+        if bool(self.core._slot("prefetch_decision", False)):
+            ok, reason = should_retrieve(q)
+            if not ok:
+                self.core.record_skip(q, reason)
+                return []
         kwargs.pop("return_meta", None)
         kwargs.pop("track", None)
         kwargs.setdefault("safe", True)
@@ -66,6 +87,12 @@ class MemoryProvider:
             (merged if res.get("status") == "merged" else written).append(res.get("id"))
         return {"written": written, "merged": merged,
                 "count": len(written) + len(merged)}
+
+    def maintenance(self, *, budget_ms: int = 50, max_jobs: int = 8) -> dict:
+        """Host-driven job pump. Disabled unless `jobs_enabled` is true."""
+        if not bool(self.core._slot("jobs_enabled", False)):
+            return {"skipped": True, "reason": "jobs-disabled"}
+        return self.core.jobs_pump(budget_ms=budget_ms, max_jobs=max_jobs)
 
     def on_session_end(self, *, consolidate: bool = True,
                        episode_id: str | None = None) -> dict:

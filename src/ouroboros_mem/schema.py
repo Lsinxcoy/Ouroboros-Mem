@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS items (
   version        INTEGER NOT NULL DEFAULT 0,
   node_type      TEXT NOT NULL DEFAULT 'concept',
   memory_type    TEXT NOT NULL DEFAULT 'normal',
+  protected      INTEGER NOT NULL DEFAULT 0,
   network        TEXT NOT NULL DEFAULT 'semantic',
   memory_tier    TEXT NOT NULL DEFAULT 'long_term'
 );
@@ -171,6 +172,7 @@ CREATE TABLE IF NOT EXISTS recall_events (
   zero_result        INTEGER NOT NULL DEFAULT 0,
   budget_used        INTEGER,
   dropped_for_budget INTEGER NOT NULL DEFAULT 0,
+  skipped            INTEGER NOT NULL DEFAULT 0,
   route_stats        TEXT,
   later_effect       REAL,
   effect_status      TEXT,
@@ -203,6 +205,40 @@ CREATE TABLE IF NOT EXISTS maintenance_log (
   policy TEXT,
   purged INTEGER NOT NULL DEFAULT 0
 );
+
+-- E2-2: preference/belief counters (items keep the text + version chain).
+CREATE TABLE IF NOT EXISTS belief_state (
+  item_id          TEXT PRIMARY KEY,
+  topic            TEXT NOT NULL,
+  stance           TEXT NOT NULL,
+  confidence       REAL NOT NULL DEFAULT 0.5,
+  support_count    INTEGER NOT NULL DEFAULT 0,
+  contradict_count INTEGER NOT NULL DEFAULT 0,
+  source_trust     REAL NOT NULL DEFAULT 0.5,
+  evidence_refs    TEXT NOT NULL DEFAULT '[]',
+  last_confirmed   REAL,
+  updated_at       REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_belief_topic ON belief_state(topic, updated_at);
+
+-- E2-4: host-driven maintenance jobs.
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  priority INTEGER NOT NULL DEFAULT 100,
+  run_at REAL NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 3,
+  lease_until REAL,
+  idempotency_key TEXT,
+  last_error TEXT,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL,
+  UNIQUE(kind, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS ix_jobs_due ON jobs(status, run_at, priority);
 
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

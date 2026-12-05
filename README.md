@@ -90,6 +90,18 @@ Provider 每个 profile 使用独立 DB：`<hermes_home>/memories/ouroboros_mem.
 测试：`tests/test_channel_trust.py`、`tests/test_write_gate.py`、`tests/test_skill_kind.py`、
 `tests/test_success_memory.py`、`tests/test_maintenance_receipts.py`（33 项）。
 
+## 结构与生命周期（E2）
+
+- **SELF 保护区**：`node_type=identity` + `protected=1`；只允许用户/维护者通道；只走 `revise_identity()` 版本链；`forget/consolidate/maintain` 全部跳过。
+- **偏好/信念**：`observe_preference` 同立场 `support+1`，反立场 `revise_belief()` 关闭旧条、新条带 `supersedes`，`contradict+1`；证据必填。
+- **4-tier 晋升 + gravity**：`promote()`（默认按 `working→episodic→semantic→procedural` 阈值，可 `promotion_thresholds` 覆盖）；`query(order="gravity")` 可选，默认排序不变。
+- **Job pump**：`jobs` 表 + 幂等键 + lease + 指数退避；`jobs_pump()` 主驱，`jobs_enabled=false` 默认关。
+- **Dream cycle**：`dream(dry_run=True)` 默认只出候选；写入只新建、原条目哈希不变，每条候选必须带 `evidence_ids`。
+- **Pre-Retrieval**：`prefetch_decision=true` 时问候/闲聊跳过；跳过写 `prefetch.skip` 收据，不污染 hit rate。
+
+测试：`tests/test_self_zone.py`、`tests/test_preference_belief.py`、`tests/test_tier_gravity.py`、
+`tests/test_job_pump.py`、`tests/test_dream_cycle.py`、`tests/test_pre_retrieval.py`（28 项）。
+
 ## 测试
 
 ```bash

@@ -11,6 +11,39 @@ import math
 
 UNIQUE_KINDS = frozenset({"procedural", "reflective", "metric"})
 
+# E2-3: promotion is explicit or auto-called; thresholds are engineering
+# defaults, not paper-mandated numbers.
+PROMOTION = {
+    ("raw", "episodic"): {"min_age_s": 60, "min_importance": 0.3, "min_access": 1},
+    ("working", "episodic"): {"min_age_s": 60, "min_importance": 0.3, "min_access": 1},
+    ("short_term", "episodic"): {"min_age_s": 60, "min_importance": 0.3, "min_access": 1},
+    ("episodic", "semantic"): {"min_age_s": 3600, "min_importance": 0.5, "min_access": 3},
+    ("semantic", "procedural"): {"min_age_s": 86400, "min_importance": 0.7, "min_access": 5},
+}
+
+
+def promotion_target(item: dict, now: float,
+                     thresholds: dict | None = None) -> str | None:
+    tier = str(item.get("memory_tier") or "semantic")
+    if tier not in ("raw", "working", "short_term", "episodic", "semantic"):
+        return None
+    if tier == "semantic" and str(item.get("kind") or "") != "procedural":
+        return None
+    target = {"raw": "episodic", "working": "episodic",
+              "short_term": "episodic", "episodic": "semantic",
+              "semantic": "procedural"}.get(tier)
+    if target is None:
+        return None
+    need = (thresholds or {}).get(f"{tier}_to_{target}") or PROMOTION[(tier, target)]
+    age = max(0.0, float(now) - float(item.get("created_at") or now))
+    if age < float(need["min_age_s"]):
+        return None
+    if float(item.get("importance") or 0.0) < float(need["min_importance"]):
+        return None
+    if int(item.get("access_count") or 0) < int(need["min_access"]):
+        return None
+    return target
+
 
 def gravity(item: dict, now: float, retention: float) -> float:
     """Ranking aid for E2; maintenance never uses gravity to delete."""

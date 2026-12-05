@@ -12,6 +12,7 @@ from .errors import InvalidPayload
 NODE_TYPES = frozenset({
     "fact", "rule", "goal", "episode", "concept", "entity", "relation",
     "procedure", "paper", "project", "pattern", "hypothesis", "punishment",
+    "identity", "preference", "belief",
 })
 MEMORY_TYPES = frozenset({"procedural", "critical", "core", "normal", "background"})
 NETWORKS = frozenset({"experience", "semantic", "procedural", "episodic"})

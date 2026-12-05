@@ -5,8 +5,9 @@ from ouroboros_mem.errors import InvalidPayload
 from ouroboros_mem import taxonomy
 
 
-def test_counts_are_13_5_4_8():
-    assert len(taxonomy.NODE_TYPES) == 13
+def test_counts_are_16_5_4_8():
+    # 13 mother-node types + E2 extension: identity / preference / belief.
+    assert len(taxonomy.NODE_TYPES) == 16
     assert len(taxonomy.MEMORY_TYPES) == 5
     assert len(taxonomy.NETWORKS) == 4
     assert len(taxonomy.MEMORY_TIERS) == 8

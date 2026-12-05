@@ -55,6 +55,7 @@ class RecallLedger:
                zero_result: bool | None = None,
                budget_used: int | None = None,
                dropped: int = 0,
+               skipped: bool = False,
                route_stats: dict | None = None) -> str:
         q = str(query or "")[:500]
         zr = bool(len(selected_ids) == 0 if zero_result is None else zero_result)
@@ -62,15 +63,15 @@ class RecallLedger:
             """INSERT INTO recall_events
                (recall_id, ts, query, query_hash, mode, scope, k, n_hits,
                 selected_ids, scores, used_ids, zero_result, budget_used,
-                dropped_for_budget, route_stats, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                dropped_for_budget, skipped, route_stats, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (str(recall_id), float(ts), q,
              hashlib.sha256(q.encode("utf-8")).hexdigest()[:16],
              str(mode or "query"), scope, int(k), int(n_hits),
              _json(list(selected_ids)), _json([float(s) for s in scores]),
              None if used_ids is None else _json(list(used_ids)),
              1 if zr else 0, None if budget_used is None else int(budget_used),
-             int(dropped),
+             int(dropped), 1 if skipped else 0,
              _json(route_stats) if route_stats is not None else None,
              float(ts)),
         )
@@ -133,6 +134,7 @@ class RecallLedger:
             f"""SELECT COUNT(*) AS n,
                        COALESCE(SUM(CASE WHEN n_hits > 0 THEN 1 ELSE 0 END), 0) AS with_hits,
                        COALESCE(SUM(CASE WHEN zero_result = 1 THEN 1 ELSE 0 END), 0) AS n_zero,
+                       COALESCE(SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END), 0) AS n_skipped,
                        COALESCE(SUM(CASE WHEN used_ids IS NOT NULL THEN 1 ELSE 0 END), 0) AS attributed,
                        COALESCE(SUM(CASE WHEN used_ids IS NOT NULL AND used_ids != '[]'
                                          THEN 1 ELSE 0 END), 0) AS used_any,
@@ -140,6 +142,8 @@ class RecallLedger:
                        COALESCE(AVG(k), 0) AS avg_k
                 FROM recall_events{where}""", params).fetchone()
         n = int(row["n"] or 0)
+        skipped = int(row["n_skipped"] or 0)
+        effective = n - skipped
         unique = 0
         if n:
             unique = int(self._conn.execute(
@@ -159,10 +163,12 @@ class RecallLedger:
         attributed = int(row["attributed"] or 0)
         return {
             "n_retrievals": n,
+            "n_effective": effective,
+            "n_skipped": skipped,
             "n_with_hits": int(row["with_hits"] or 0),
             "n_zero": int(row["n_zero"] or 0),
-            "hit_rate": (int(row["with_hits"] or 0) / n) if n else None,
-            "zero_rate": (int(row["n_zero"] or 0) / n) if n else None,
+            "hit_rate": (int(row["with_hits"] or 0) / effective) if effective else None,
+            "zero_rate": (int(row["n_zero"] or 0) / effective) if effective else None,
             "n_selected": int(row["n_selected"] or 0),
             "n_unique_selected": unique,
             "attributed": attributed,

@@ -114,7 +114,8 @@ class Store:
                            # E1: write admission / skill quality / provenance fields.
                            ("skill_kind", "TEXT"), ("source_channel", "TEXT"),
                            ("gate_score", "REAL"), ("gate_status", "TEXT"),
-                           ("m_source", "TEXT")):
+                           ("m_source", "TEXT"),
+                           ("protected", "INTEGER NOT NULL DEFAULT 0")):
             if name not in cols:
                 self._conn.execute(f"ALTER TABLE items ADD COLUMN {name} {decl}")
         # chunks 需要可检索：score_items 要 last_access / decay_rate / importance /
@@ -168,6 +169,11 @@ class Store:
                     f"CREATE INDEX IF NOT EXISTS ix_{table}_{col} ON {table}({col})")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS ix_items_skill_kind ON items(skill_kind)")
+        # E2-6: skip receipts share the recall ledger; add the column to old DBs.
+        ecols = {r[1] for r in self._conn.execute("PRAGMA table_info(recall_events)")}
+        if ecols and "skipped" not in ecols:
+            self._conn.execute(
+                "ALTER TABLE recall_events ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0")
         self._commit()
 
     # ---- 读取 ----
@@ -406,8 +412,9 @@ class Store:
                compiled_at, split, content_bg, valid_from, valid_to, depth,
                slot, polarity, scope, support, version,
                node_type, memory_type, network, memory_tier,
-               skill_kind, source_channel, gate_score, gate_status, m_source)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               skill_kind, source_channel, gate_score, gate_status, m_source,
+               protected)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (item["id"], item["kind"], item["content"],
              json.dumps(item.get("structured"), ensure_ascii=False) if item.get("structured") else None,
              item["source_type"], item.get("source_ref"), item["source_trust"],
@@ -431,7 +438,7 @@ class Store:
              item.get("memory_tier") or "long_term",
              item.get("skill_kind"), item.get("source_channel"),
              item.get("gate_score"), item.get("gate_status"),
-             item.get("m_source")),
+             item.get("m_source"), 1 if item.get("protected") else 0),
         )
         self._commit()
 

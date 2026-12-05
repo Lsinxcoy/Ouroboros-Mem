@@ -19,13 +19,14 @@ from .hash import content_hash, normalize
 from .measure import RecallLedger, events_enabled, suppress_events
 from .skills import classify_skill_kind, procedure_admission
 from .writegate import WriteGate, channel_cap
-from .lifecycle import maintenance_plan
+from .lifecycle import maintenance_plan, gravity, promotion_target
+from .jobs import JobQueue
 from .procedure_executor import collect_procedure_probes
 from .provenance import ProvenanceLedger
 from .queue import ImportanceQueue
 from .retrieval import score_items, violation_of, rrf_fuse, unit_rows
 from .store import HEBBIAN_ETA, HEBBIAN_LAMBDA, EDGE_W_CAP
-from .taxonomy import resolve_taxonomy
+from .taxonomy import resolve_taxonomy, MEMORY_TIERS
 from .guards import safe_context, write_guard
 from .rules import (
     AUTHORITY_BY_RANK, AUTHORITY_RANK, KIND_DECAY, VALID_KINDS, authority_of, conflict_with,
@@ -152,6 +153,8 @@ class MemoryCore:
         self._recall_ledger = RecallLedger(self._store, clock=self._clock)
         # E1: channel trust / derived write admission (opt-in per write).
         self._write_gate = WriteGate(self)
+        # E2-4: host-driven maintenance jobs.
+        self._jobs = JobQueue(self._store, clock=self._clock)
 
     # ---------------------------------------------------------------- 槽位
     def _slot(self, key: str, default):
@@ -283,6 +286,16 @@ class MemoryCore:
         tax_source = "explicit" if any(
             v is not None for v in (node_type, memory_type, network, memory_tier)
         ) else "classified"
+        # E2-1: SELF is a protected identity zone. Only user/maintainer channels
+        # may write it, and it is never evicted.
+        protected = 1 if (str(tax["node_type"]) == "identity"
+                          or bool(st.get("self")) or node_type == "identity") else 0
+        if protected:
+            if str(source.get("type")) not in {"interaction", "user_message", "maintainer"}:
+                raise InvalidPayload("SELF requires user channel")
+            if source_channel not in (None, "user_message", "maintainer"):
+                raise InvalidPayload("SELF requires user channel")
+            st["self"] = True
         slot_val = slot or slot_of(st)
         if slot_val:
             st["slot"] = slot_val
@@ -487,7 +500,7 @@ class MemoryCore:
             "source_channel": source_channel,
             "gate_score": (st.get("gate") or {}).get("score"),
             "gate_status": (gate["status"] if source_channel is not None else None),
-            "m_source": st.get("m_source"),
+            "m_source": st.get("m_source"), "protected": protected,
         }, token=self._writer_token)
         # P2-5：内容版本账本（原文 v0）
         self._store.add_version(item_id, 0, content, now, "write", provenance.get("parents"))
@@ -532,6 +545,7 @@ class MemoryCore:
                 "importance": imp, "split": split,
                 "skill_kind": st.get("skill_kind"),
                 "gate_status": (gate["status"] if source_channel is not None else None),
+                "protected": protected,
                 "authority": authority, "tainted": tainted,
                 "superseded": supersede_ids, "slot": slot_val,
                 "scope": scope_val, "polarity": polarity_val,
@@ -1193,6 +1207,17 @@ class MemoryCore:
                          mode: str | None = None) -> list[dict]:
         return self._recall_ledger.entries(limit=limit, mode=mode)
 
+    def record_skip(self, query: str, reason: str = "") -> str:
+        """E2-6: a pre-retrieval skip is a receipt, not a zero-result query."""
+        now = self._clock()
+        rid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
+        self._recall_ledger.record(
+            recall_id=rid, ts=now, query=query, mode="prefetch.skip",
+            scope=None, k=0, n_hits=0, selected_ids=[], scores=[],
+            zero_result=False, skipped=True,
+            route_stats={"reason": str(reason)})
+        return rid
+
     def write_stats(self, *, hours: int = 24) -> dict:
         """Write amplification split: raw turns vs derived memories."""
         rows = self._store.all_items(include_metric=True)
@@ -1314,6 +1339,277 @@ class MemoryCore:
             out.append(d)
         return out
 
+    # ------------------------------------------------------------ E2 identity/belief
+    def write_identity(self, content: str, *, source: dict,
+                       slot: str = "self:identity",
+                       evidence_ids: list[str] | None = None) -> dict:
+        """SELF zone: user/maintainer only, protected, never evicted."""
+        if not str(content or "").strip():
+            raise InvalidPayload("identity content is empty")
+        if str((source or {}).get("type")) not in {"interaction", "user_message", "maintainer"}:
+            raise InvalidPayload("SELF requires user channel")
+        chan = "maintainer" if str(source.get("type")) == "maintainer" else "user_message"
+        return self.write("semantic", content, source,
+                          structured={"self": True,
+                                      "evidence_ids": list(evidence_ids or [])},
+                          slot=slot, node_type="identity", memory_type="critical",
+                          network="semantic", memory_tier="semantic",
+                          source_channel=chan)
+
+    def revise_identity(self, item_id: str, content: str, *,
+                        source: dict) -> dict:
+        """Revise SELF by version chain only; never invalidate/evict."""
+        item = self._store.get(item_id)
+        if item is None or str(item.get("node_type")) != "identity":
+            raise InvalidPayload("not an identity item")
+        if str((source or {}).get("type")) not in {"interaction", "user_message", "maintainer"}:
+            raise InvalidPayload("SELF requires user channel")
+        if not str(content or "").strip():
+            raise InvalidPayload("identity content is empty")
+        now = self._clock()
+        digest = content_hash(content)
+        version = int(item.get("version") or 0) + 1
+        self._store.update_content(
+            item_id, content, digest,
+            importance=float(item.get("importance") or 0.5),
+            provenance={"session": source.get("session"),
+                        "tool": source.get("tool"), "ref": source.get("ref"),
+                        "parents": [item_id]})
+        self._store.add_version(item_id, version, content, now,
+                                "revise_identity", [item_id])
+        self._store.log(now, "identity.revise", item_id,
+                        {"version": version, "actor": source.get("type")})
+        return {"id": item_id, "status": "revised", "version": version,
+                "protected": 1}
+
+    def _belief_upsert(self, item_id: str, topic: str, stance: str,
+                       confidence: float, support: int, contradict: int,
+                       source_trust: float, evidence_refs: list[str],
+                       last_confirmed: float | None) -> None:
+        now = self._clock()
+        self._store._conn.execute(
+            """INSERT INTO belief_state(item_id,topic,stance,confidence,
+               support_count,contradict_count,source_trust,evidence_refs,
+               last_confirmed,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(item_id) DO UPDATE SET
+               topic=excluded.topic, stance=excluded.stance,
+               confidence=excluded.confidence,
+               support_count=excluded.support_count,
+               contradict_count=excluded.contradict_count,
+               source_trust=excluded.source_trust,
+               evidence_refs=excluded.evidence_refs,
+               last_confirmed=excluded.last_confirmed,
+               updated_at=excluded.updated_at""",
+            (str(item_id), str(topic), str(stance), float(confidence),
+             int(support), int(contradict), float(source_trust),
+             json.dumps(list(evidence_refs), ensure_ascii=False),
+             last_confirmed, now))
+        self._store._commit()
+
+    def observe_preference(self, topic: str, stance: str, *,
+                           evidence_refs: list[str], source: dict,
+                           confidence: float = 0.5) -> dict:
+        if not str(topic or "").strip() or not str(stance or "").strip():
+            raise InvalidPayload("preference requires topic/stance")
+        if not evidence_refs:
+            raise InvalidPayload("preference requires evidence_refs")
+        if str((source or {}).get("type")) not in {"interaction", "user_message", "maintainer"}:
+            raise InvalidPayload("preference requires user channel")
+        slot = f"pref:{str(topic).strip()}"
+        existing = [it for it in self._store.by_slot(slot, include_invalid=False)
+                    if str(it.get("node_type")) == "preference"]
+        if existing:
+            old = existing[-1]
+            state = self._store._conn.execute(
+                "SELECT * FROM belief_state WHERE item_id=?", (old["id"],)).fetchone()
+            if state is not None and str(state["stance"]) == str(stance):
+                self._belief_upsert(old["id"], topic, stance,
+                                    float(state["confidence"]),
+                                    int(state["support_count"]) + 1,
+                                    int(state["contradict_count"]),
+                                    float(old.get("source_trust") or 0.5),
+                                    list(json.loads(state["evidence_refs"] or "[]")) + list(evidence_refs),
+                                    self._clock())
+                return {"written": False, "action": "supported",
+                        "item_id": old["id"],
+                        "support_count": int(state["support_count"]) + 1,
+                        "contradict_count": int(state["contradict_count"])}
+            return self.revise_belief(old["id"], stance,
+                                      evidence_refs=evidence_refs,
+                                      source=source, confidence=confidence)
+        chan = "maintainer" if str(source.get("type")) == "maintainer" else "user_message"
+        r = self.write("semantic", f"偏好 {topic}：{stance}", source,
+                       structured={"topic": topic, "stance": stance,
+                                   "evidence_refs": list(evidence_refs),
+                                   "preference": True},
+                       slot=slot, node_type="preference",
+                       network="semantic", memory_type="core",
+                       source_channel=chan)
+        self._belief_upsert(r["id"], topic, stance, confidence, 1, 0,
+                            float(source.get("trust") or 0.5), list(evidence_refs),
+                            self._clock())
+        return {"written": True, "action": "created", "item_id": r["id"],
+                "support_count": 1, "contradict_count": 0}
+
+    def revise_belief(self, item_id: str, new_stance: str, *,
+                      evidence_refs: list[str], source: dict,
+                      confidence: float = 0.5) -> dict:
+        old = self._store.get(item_id)
+        if old is None:
+            raise InvalidPayload("unknown belief item")
+        state = self._store._conn.execute(
+            "SELECT * FROM belief_state WHERE item_id=?", (item_id,)).fetchone()
+        topic = str((state["topic"] if state else None)
+                    or (old.get("structured") or {}).get("topic") or "")
+        if not topic:
+            raise InvalidPayload("belief has no topic")
+        now = self._clock()
+        self._store.invalidate(item_id, now, reason="belief-revised")
+        chan = "maintainer" if str(source.get("type")) == "maintainer" else "user_message"
+        r = self.write("semantic", f"偏好 {topic}：{new_stance}", source,
+                       structured={"topic": topic, "stance": new_stance,
+                                   "evidence_refs": list(evidence_refs),
+                                   "belief": True, "supersedes": item_id},
+                       slot=f"pref:{topic}", node_type="belief",
+                       network="semantic", memory_type="core",
+                       source_channel=chan)
+        self._store.add_ref(r["id"], item_id, "supersedes")
+        self._store.add_ref(item_id, r["id"], "superseded_by")
+        old_contradict = int((state["contradict_count"] if state else 0) or 0) + 1
+        self._belief_upsert(r["id"], topic, new_stance, confidence, 0,
+                            old_contradict,
+                            float(source.get("trust") or 0.5),
+                            list(evidence_refs), now)
+        if state is not None:
+            self._store._conn.execute(
+                "UPDATE belief_state SET contradict_count=?, updated_at=? WHERE item_id=?",
+                (old_contradict, now, item_id))
+            self._store._commit()
+        return {"written": True, "action": "revised", "item_id": r["id"],
+                "old_id": item_id, "support_count": 0,
+                "contradict_count": old_contradict}
+
+    # ------------------------------------------------------------ E2 lifecycle
+    def promote(self, item_id: str, tier: str | None = None) -> dict:
+        item = self._store.get(item_id)
+        if item is None:
+            raise InvalidPayload("unknown item")
+        target = str(tier) if tier is not None else promotion_target(
+            item, self._clock(), self._slot("promotion_thresholds", None))
+        if not target:
+            return {"promoted": False, "reason": "criteria-not-met"}
+        if target not in MEMORY_TIERS:
+            raise InvalidPayload(f"unknown memory_tier: {target}")
+        prev = str(item.get("memory_tier") or "")
+        if prev == target:
+            return {"promoted": False, "reason": "already-at-tier"}
+        now = self._clock()
+        self._store._conn.execute(
+            "UPDATE items SET memory_tier=? WHERE id=?", (target, item_id))
+        self._store._commit()
+        self._store.log(now, "lifecycle.promote", item_id,
+                        {"from": prev, "to": target})
+        return {"promoted": True, "from": prev, "to": target}
+
+    def dream(self, *, window: int = 200, dry_run: bool = True,
+              min_cluster: int = 3) -> dict:
+        """E2-5: offline consolidation. Originals are never modified."""
+        items = self._store.all_items(include_metric=False,
+                                      exclude_archived=True)[-int(window):]
+        clusters: list[dict] = []
+        for it in items:
+            bg = it.get("content_bg") or Store.encode_bigrams(it.get("content") or "")
+            grams = {g for g in str(bg).split("\x1f") if g}
+            for c in clusters:
+                inter = len(grams & c["grams"])
+                union = len(grams | c["grams"]) or 1
+                if inter / union >= 0.5:
+                    c["items"].append(it)
+                    c["grams"] |= grams
+                    break
+            else:
+                clusters.append({"items": [it], "grams": grams})
+        candidates = []
+        for c in clusters:
+            if len(c["items"]) < int(min_cluster):
+                continue
+            text = summarize(c["items"], 400).strip()
+            if not text:
+                continue
+            candidates.append({"text": text,
+                               "evidence_ids": [x["id"] for x in c["items"]],
+                               "cluster_size": len(c["items"])})
+        if dry_run:
+            return {"dry_run": True, "clusters": len(clusters),
+                    "candidates": candidates, "written": []}
+        written = []
+        for cand in candidates:
+            slot = "dream:" + content_hash(" ".join(cand["evidence_ids"]))[:24]
+            if self._store.by_slot(slot, include_invalid=False):
+                continue
+            r = self.write("semantic", cand["text"],
+                           {"type": "consolidation", "trust": 0.5, "tool": "dream"},
+                           structured={"dream": True,
+                                       "evidence_ids": cand["evidence_ids"]},
+                           slot=slot, importance=0.5, node_type="concept",
+                           network="semantic", memory_tier="semantic")
+            for pid in cand["evidence_ids"]:
+                self.link_derived(r["id"], pid, "consolidates_to")
+            written.append(r["id"])
+        return {"dry_run": False, "clusters": len(clusters),
+                "candidates": candidates, "written": written}
+
+    # ------------------------------------------------------------ E2 jobs
+    def jobs_enqueue(self, kind: str, payload: dict | None = None, **kwargs) -> dict:
+        return self._jobs.enqueue(kind, payload, **kwargs)
+
+    def jobs_stats(self) -> dict:
+        return self._jobs.stats()
+
+    def jobs_pump(self, *, budget_ms: int = 50, max_jobs: int = 8) -> dict:
+        if not bool(self._slot("jobs_enabled", False)):
+            return {"skipped": True, "reason": "jobs-disabled"}
+        start = time.monotonic()
+        done = failed = 0
+        for _ in range(int(max_jobs)):
+            if (time.monotonic() - start) * 1000.0 >= float(budget_ms):
+                break
+            job = self._jobs.claim()
+            if job is None:
+                break
+            try:
+                kind = str(job["kind"])
+                payload = job.get("payload") or {}
+                if kind == "classify_skill":
+                    iid = str(payload.get("item_id") or "")
+                    it = self._store.get(iid)
+                    if it is None:
+                        raise InvalidPayload(f"unknown item: {iid}")
+                    sk = classify_skill_kind(it["content"], it.get("structured"))
+                    self._store._conn.execute(
+                        "UPDATE items SET skill_kind=? WHERE id=?", (sk, iid))
+                    self._store._commit()
+                    self._jobs.finish(job["id"], {"skill_kind": sk})
+                elif kind == "rebuild_fts":
+                    from .fts import ensure_fts
+                    ensure_fts(self._store)
+                    self._jobs.finish(job["id"], {"ok": True})
+                elif kind == "consolidate":
+                    self.consolidate(str(payload.get("episode") or "default"))
+                    self._jobs.finish(job["id"], {"ok": True})
+                elif kind == "dedupe":
+                    self._jobs.finish(job["id"], {"deduped": 0})
+                else:
+                    raise InvalidPayload(f"unknown job kind: {kind}")
+                done += 1
+            except Exception as ex:  # noqa: BLE001 — job failure is recorded
+                self._jobs.fail(job["id"], f"{type(ex).__name__}: {ex}")
+                failed += 1
+        return {"done": done, "failed": failed,
+                "elapsed_ms": round((time.monotonic() - start) * 1000.0, 1),
+                "stats": self._jobs.stats()}
+
     def chunks(self) -> list[dict]:
         """巩固产出的 chunk 行（只读）。给 `core_evolution.profile` 的召回口径用。"""
         return self._store.all_chunks()
@@ -1430,7 +1726,8 @@ class MemoryCore:
               diversity: bool = False,
               diversity_top_n: int = 32,
               record_event: bool = True,
-              event_mode: str | None = None):
+              event_mode: str | None = None,
+              order: str = "score"):
         """`track=False` = **只读查询**：不写 last_access / access_count / 复核队列。
 
         评测必须只读（T27 ⑤）：实测同一 cfg、同一库连跑两次得 1.0 与 0.923 ——
@@ -1649,6 +1946,20 @@ class MemoryCore:
                 packed.append(h)
                 used += cost
             out, budget_used = packed, used
+        # E2-3: optional gravity ordering. Default "score" is untouched.
+        if order == "gravity":
+            prof = str(self._slot("decay_profile", "kind-layered"))
+            for h in out:
+                it = h["item"]
+                age = max(0.0, now - float(it.get("created_at") or now))
+                ret = retention_for(str(it.get("kind") or "semantic"),
+                                    float(it.get("importance") or 0.0),
+                                    float(it.get("decay_rate") or 0.0),
+                                    age, profile=prof,
+                                    access_count=int(it.get("access_count") or 0))
+                h["gravity"] = gravity(it, now, ret)
+            out.sort(key=lambda h: (-float(h.get("gravity") or 0.0),
+                                    h["item"]["id"]))
         qid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
         # E0-1: one event per user-level query. Measurement failure must not
         # break retrieval.
@@ -2310,6 +2621,8 @@ class MemoryCore:
         if policy == "retention":
             protect_singletons = bool(self._slot("protect_singletons", True))
             for it in self._store.all_items():
+                if int(it.get("protected") or 0):
+                    continue
                 if it["tier"] == "archived":
                     continue
                 # P2-4：`2611.26361` Insight 2 —— 单例不归档，避免长尾被保留度曲线吃掉。
@@ -2329,7 +2642,8 @@ class MemoryCore:
             # `2604.20300` §3.3：四维打分 + 容量约束（保留分最高的 capacity_ratio）
             protect_singletons = bool(self._slot("protect_singletons", True))
             rows = [it for it in self._store.all_items()
-                    if it["tier"] != "archived" and it["kind"] != "metric"]
+                    if it["tier"] != "archived" and it["kind"] != "metric"
+                    and not int(it.get("protected") or 0)]
             eligible = [it for it in rows
                         if not (protect_singletons
                                 and int(it.get("support") or 0) == 1
@@ -2361,6 +2675,8 @@ class MemoryCore:
         elif policy == "purge":
             cutoff = now - PURGE_AFTER_DAYS * 86400
             for it in self._store.all_items():
+                if int(it.get("protected") or 0):
+                    continue
                 if it["tier"] != "archived" or it["kind"] == "metric":
                     continue
                 at = it.get("archived_at")
@@ -2391,7 +2707,8 @@ class MemoryCore:
                     window: int = 20, overlap: int = 4) -> dict:
         ep = episode_id or "default"
         items = [r for r in self._store.all_items()
-                 if r["kind"] == "episodic" and r["tier"] != "archived"]
+                 if r["kind"] == "episodic" and r["tier"] != "archived"
+                 and not int(r.get("protected") or 0)]
         items.sort(key=lambda r: float(r["created_at"]))
 
         n_chunks = 0
