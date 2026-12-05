@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Ouroboros Mem architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070B14"/>
+      <stop offset="1" stop-color="#0B1220"/>
+    </linearGradient>
+    <linearGradient id="coreBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0D1828"/>
+      <stop offset="1" stop-color="#0A1320"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5EEAD4"/>
+      <stop offset="1" stop-color="#A78BFA"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.03" stroke-width="1">
+    <path d="M0 40 H1280 M0 80 H1280 M0 120 H1280 M0 160 H1280 M0 200 H1280 M0 240 H1280 M0 280 H1280 M0 320 H1280 M0 360 H1280 M0 400 H1280 M0 440 H1280 M0 480 H1280 M0 520 H1280 M0 560 H1280 M0 600 H1280"/>
+    <path d="M40 0 V640 M80 0 V640 M120 0 V640 M160 0 V640 M200 0 V640 M240 0 V640 M280 0 V640 M320 0 V640 M360 0 V640 M400 0 V640 M440 0 V640 M480 0 V640 M520 0 V640 M560 0 V640 M600 0 V640 M640 0 V640 M680 0 V640 M720 0 V640 M760 0 V640 M800 0 V640 M840 0 V640 M880 0 V640 M920 0 V640 M960 0 V640 M1000 0 V640 M1040 0 V640 M1080 0 V640 M1120 0 V640 M1160 0 V640 M1200 0 V640 M1240 0 V640"/>
+  </g>
+
+  <text x="64" y="58" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="34" font-weight="700" fill="#F1F5F9">One core. Four layers.</text>
+  <text x="66" y="86" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="14" fill="#7F90A8">Host understands. Core governs. SQLite remembers. Surfaces expose.</text>
+
+  <!-- host -->
+  <rect x="64" y="112" width="1152" height="88" rx="14" fill="#0E1726" stroke="#23324A"/>
+  <text x="86" y="139" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="10" letter-spacing="1.5" fill="#5EEAD4">HOST</text>
+  <text x="86" y="166" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="16" fill="#DCE7F5">agent runtime / Hermes / MiMo</text>
+  <g font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="12" fill="#AFC0D6">
+    <rect x="640" y="132" width="104" height="26" rx="13" fill="#0B1422" stroke="#2A3B54"/><text x="656" y="149">embedder</text>
+    <rect x="754" y="132" width="102" height="26" rx="13" fill="#0B1422" stroke="#2A3B54"/><text x="770" y="149">extractor</text>
+    <rect x="866" y="132" width="94" height="26" rx="13" fill="#0B1422" stroke="#2A3B54"/><text x="882" y="149">reranker</text>
+    <rect x="970" y="132" width="112" height="26" rx="13" fill="#0B1422" stroke="#2A3B54"/><text x="986" y="149">connectors</text>
+  </g>
+  <rect x="1092" y="132" width="80" height="26" rx="13" fill="#0B1422" stroke="#2A3B54"/><text x="1104" y="149" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="11" fill="#93A7C0">injected</text>
+
+  <!-- arrow host -> core -->
+  <path d="M488 200 V244" stroke="#5EEAD4" stroke-opacity="0.55" stroke-width="2"/>
+  <path d="M480 234 L488 246 L496 234" fill="#5EEAD4" fill-opacity="0.8"/>
+  <text x="508" y="222" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="11.5" fill="#93A7C0">candidates / vectors / pages — never direct writes</text>
+
+  <!-- core -->
+  <rect x="64" y="248" width="848" height="238" rx="16" fill="url(#coreBg)" stroke="#2A3B55"/>
+  <rect x="64" y="248" width="848" height="3" rx="1.5" fill="url(#accent)"/>
+  <text x="86" y="278" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="10" letter-spacing="1.5" fill="#A78BFA">MEMORYCORE</text>
+  <text x="86" y="304" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="16" fill="#DCE7F5">governance · deterministic · single writer</text>
+
+  <g font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="12" fill="#B9C8DA">
+    <rect x="86" y="322" width="184" height="44" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="100" y="348">write gate</text>
+    <rect x="282" y="322" width="184" height="44" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="296" y="348">trust + taint</text>
+    <rect x="478" y="322" width="184" height="44" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="492" y="348">version chain</text>
+    <rect x="674" y="322" width="214" height="44" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="688" y="348">provenance + audit</text>
+
+    <rect x="86" y="378" width="184" height="44" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="100" y="404">hybrid recall</text>
+    <rect x="282" y="378" width="184" height="44" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="296" y="404">lifecycle</text>
+    <rect x="478" y="378" width="184" height="44" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="492" y="404">job pump</text>
+    <rect x="674" y="378" width="214" height="44" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="688" y="404">recall ledger</text>
+  </g>
+
+  <!-- arrow core -> storage -->
+  <path d="M488 486 V528" stroke="#5EEAD4" stroke-opacity="0.45" stroke-width="2"/>
+  <path d="M480 518 L488 530 L496 518" fill="#5EEAD4" fill-opacity="0.7"/>
+
+  <!-- storage -->
+  <rect x="64" y="532" width="848" height="76" rx="14" fill="#0E1726" stroke="#23324A"/>
+  <text x="86" y="558" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="10" letter-spacing="1.5" fill="#FBBF24">STORAGE</text>
+  <text x="86" y="584" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="14" fill="#DCE7F5">SQLite WAL · transactions · additive migrations</text>
+  <g font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="11" fill="#AFC0D6">
+    <rect x="530" y="552" width="66" height="24" rx="12" fill="#0B1422" stroke="#2A3B54"/><text x="544" y="568">items</text>
+    <rect x="604" y="552" width="60" height="24" rx="12" fill="#0B1422" stroke="#2A3B54"/><text x="618" y="568">refs</text>
+    <rect x="672" y="552" width="76" height="24" rx="12" fill="#0B1422" stroke="#2A3B54"/><text x="686" y="568">vectors</text>
+    <rect x="756" y="552" width="82" height="24" rx="12" fill="#0B1422" stroke="#2A3B54"/><text x="770" y="568">entities</text>
+    <rect x="846" y="552" width="54" height="24" rx="12" fill="#0B1422" stroke="#2A3B54"/><text x="858" y="568">jobs</text>
+  </g>
+
+  <!-- core -> surfaces -->
+  <path d="M912 360 H934" stroke="#60A5FA" stroke-opacity="0.55" stroke-width="2"/>
+  <path d="M924 352 L936 360 L924 368" fill="#60A5FA" fill-opacity="0.8"/>
+
+  <!-- surfaces -->
+  <rect x="936" y="248" width="280" height="360" rx="16" fill="#0E1726" stroke="#23324A"/>
+  <text x="958" y="278" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="10" letter-spacing="1.5" fill="#60A5FA">SURFACES</text>
+  <text x="958" y="304" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="14" fill="#DCE7F5">one store, four doors</text>
+  <g font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="12" fill="#B9C8DA">
+    <rect x="958" y="326" width="236" height="38" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="974" y="349">MCP · stdio</text>
+    <rect x="958" y="374" width="236" height="38" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="974" y="397">REST · loopback</text>
+    <rect x="958" y="422" width="236" height="38" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="974" y="445">Hermes provider</text>
+    <rect x="958" y="470" width="236" height="38" rx="9" fill="#101D2E" stroke="#2A3B55"/><text x="974" y="493">dashboard · read-only</text>
+  </g>
+  <text x="958" y="548" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="11.5" fill="#8296B0">No LLM. No network.</text>
+  <text x="958" y="568" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="11.5" fill="#8296B0">Semantics are host-injected.</text>
+
+  <text x="66" y="628" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="12" fill="#7F93AC">OPT-IN INTELLIGENCE · DEFAULT-OFF CAPABILITIES · FAIL-OPEN TO LEXICAL</text>
+</svg>

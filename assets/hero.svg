@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="440" viewBox="0 0 1280 440" role="img" aria-label="Ouroboros Mem — governed memory for agents">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070B14"/>
+      <stop offset="0.55" stop-color="#0A1020"/>
+      <stop offset="1" stop-color="#0D1526"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#F8FAFC"/>
+      <stop offset="0.62" stop-color="#E6FFFB"/>
+      <stop offset="1" stop-color="#5EEAD4"/>
+    </linearGradient>
+    <radialGradient id="tealGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#5EEAD4" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#5EEAD4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violetGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#A78BFA" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#A78BFA" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="amberGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#FBBF24" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#FBBF24" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1280" height="440" fill="url(#bg)"/>
+
+  <!-- subtle grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.035" stroke-width="1">
+    <path d="M0 40 H1280 M0 80 H1280 M0 120 H1280 M0 160 H1280 M0 200 H1280 M0 240 H1280 M0 280 H1280 M0 320 H1280 M0 360 H1280 M0 400 H1280"/>
+    <path d="M40 0 V440 M80 0 V440 M120 0 V440 M160 0 V440 M200 0 V440 M240 0 V440 M280 0 V440 M320 0 V440 M360 0 V440 M400 0 V440 M440 0 V440 M480 0 V440 M520 0 V440 M560 0 V440 M600 0 V440 M640 0 V440 M680 0 V440 M720 0 V440 M760 0 V440 M800 0 V440 M840 0 V440 M880 0 V440 M920 0 V440 M960 0 V440 M1000 0 V440 M1040 0 V440 M1080 0 V440 M1120 0 V440 M1160 0 V440 M1200 0 V440 M1240 0 V440"/>
+  </g>
+
+  <ellipse cx="1035" cy="220" rx="300" ry="210" fill="url(#tealGlow)"/>
+  <ellipse cx="890" cy="330" rx="240" ry="170" fill="url(#violetGlow)"/>
+  <ellipse cx="1170" cy="300" rx="130" ry="120" fill="url(#amberGlow)"/>
+
+  <!-- badge -->
+  <g>
+    <rect x="72" y="54" width="202" height="30" rx="15" fill="#0F1A2A" stroke="#223148"/>
+    <circle cx="90" cy="69" r="4" fill="#5EEAD4"/>
+    <text x="102" y="74" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="11" letter-spacing="1.4" fill="#9DB0C8">MEMORY CORE / 2026</text>
+  </g>
+
+  <!-- headline -->
+  <text x="72" y="184" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="78" font-weight="700" fill="url(#title)">Ouroboros <tspan fill="#5EEAD4">Mem</tspan></text>
+  <text x="74" y="236" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="22" fill="#B7C5D8">Governed memory for agents that need to remember.</text>
+  <text x="74" y="276" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="15" letter-spacing="0.5" fill="#93A7C0">ZERO DEPENDENCIES · SQLITE · MCP · REST · DETERMINISTIC</text>
+
+  <!-- pills -->
+  <g font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="12.5" fill="#AFC0D6">
+    <rect x="72" y="310" width="116" height="30" rx="15" fill="#0F1A2A" stroke="#223148"/><text x="90" y="329">write gate</text>
+    <rect x="196" y="310" width="124" height="30" rx="15" fill="#0F1A2A" stroke="#223148"/><text x="214" y="329">provenance</text>
+    <rect x="328" y="310" width="146" height="30" rx="15" fill="#0F1A2A" stroke="#223148"/><text x="346" y="329">hybrid recall</text>
+    <rect x="482" y="310" width="122" height="30" rx="15" fill="#0F1A2A" stroke="#223148"/><text x="500" y="329">lifecycle</text>
+  </g>
+
+  <!-- memory graph -->
+  <g opacity="0.95">
+    <path d="M1005 220 L880 132 M1005 220 L1132 152 M1005 220 L1160 286 M1005 220 L922 342 M1005 220 L1082 362 M880 132 L830 250 M1132 152 L1160 286 M922 342 L830 250 M1082 362 L1160 286" stroke="#2B3C55" stroke-width="1.4"/>
+    <path d="M1005 220 L880 132 M1005 220 L922 342 M1005 220 L1082 362" stroke="#5EEAD4" stroke-opacity="0.45" stroke-width="1.4"/>
+
+    <circle cx="1005" cy="220" r="96" fill="none" stroke="#5EEAD4" stroke-opacity="0.10" stroke-width="1"/>
+    <circle cx="1005" cy="220" r="62" fill="none" stroke="#5EEAD4" stroke-opacity="0.14" stroke-width="1"/>
+    <circle cx="1005" cy="220" r="18" fill="#5EEAD4" filter="url(#softGlow)"/>
+    <circle cx="1005" cy="220" r="30" fill="#5EEAD4" opacity="0.10"/>
+
+    <circle cx="880" cy="132" r="8" fill="#A78BFA" filter="url(#softGlow)"/>
+    <circle cx="1132" cy="152" r="7" fill="#60A5FA" filter="url(#softGlow)"/>
+    <circle cx="1160" cy="286" r="9" fill="#FBBF24" filter="url(#softGlow)"/>
+    <circle cx="922" cy="342" r="7" fill="#34D399" filter="url(#softGlow)"/>
+    <circle cx="1082" cy="362" r="6" fill="#A78BFA" filter="url(#softGlow)"/>
+    <circle cx="830" cy="250" r="6" fill="#60A5FA" filter="url(#softGlow)"/>
+
+    <g font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="11.5" fill="#9AAFC9">
+      <text x="846" y="120">VECTOR</text>
+      <text x="1146" y="145">ENTITY</text>
+      <text x="1176" y="278">JOB</text>
+      <text x="894" y="368">PAGE</text>
+      <text x="1088" y="386">AUDIT</text>
+      <text x="782" y="252">INDEX</text>
+    </g>
+  </g>
+
+  <text x="74" y="404" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="14" font-weight="600" fill="#9AAFC9">355 TESTS · INTELLIGENCE IS OPT-IN · MEASURED, NOT CLAIMED</text>
+</svg>
