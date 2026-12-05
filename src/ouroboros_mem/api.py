@@ -3358,6 +3358,74 @@ class MemoryCore:
                 "gate_reject": ws["gate_reject"],
                 "retrieval": self.retrieval_stats()}
 
+    # ---------------------------------------------------------------- E5 product API
+    def get_item(self, item_id: str) -> dict | None:
+        return self._store.get(str(item_id))
+
+    def update_item(self, item_id: str, content: str, *, source: dict,
+                    reason: str = "update") -> dict:
+        """UPDATE = invalidate old + write a new version (history stays queryable)."""
+        item = self._store.get(str(item_id))
+        if item is None:
+            raise InvalidPayload(f"unknown item: {item_id}")
+        if int(item.get("protected") or 0):
+            raise InvalidPayload("protected item: use revise_identity()")
+        if not str(content or "").strip():
+            raise InvalidPayload("content is empty")
+        if not source:
+            raise InvalidPayload("source is required")
+        now = self._clock()
+        self._store.invalidate(str(item_id), now, reason=str(reason))
+        st = dict(item.get("structured") or {})
+        st["supersedes"] = str(item_id)
+        r = self.write(str(item.get("kind") or "semantic"), str(content), source,
+                       importance=float(item.get("importance") or 0.5),
+                       structured=st, slot=item.get("slot"),
+                       scope=item.get("scope"),
+                       node_type=str(item.get("node_type") or "fact"),
+                       memory_type=str(item.get("memory_type") or "normal"),
+                       network=str(item.get("network") or "semantic"),
+                       memory_tier=str(item.get("memory_tier") or "semantic"))
+        try:
+            self.link_derived(r["id"], str(item_id), "supersedes")
+        except Exception:
+            pass
+        return {"updated": True, "old_id": str(item_id), "id": r["id"],
+                "status": r.get("status")}
+
+    def delete_item(self, item_id: str, *, reason: str = "delete",
+                    by: str = "api") -> dict:
+        item = self._store.get(str(item_id))
+        if item is None:
+            return {"deleted": False, "reason": "not-found", "id": str(item_id)}
+        if int(item.get("protected") or 0):
+            return {"deleted": False, "reason": "protected", "id": str(item_id)}
+        ok = self._store.invalidate(str(item_id), self._clock(),
+                                    reason=str(reason))
+        self._store.log(self._clock(), "item.delete", str(item_id),
+                        {"reason": str(reason), "by": str(by)})
+        return {"deleted": bool(ok), "id": str(item_id),
+                "reason": "soft-delete"}
+
+    def schema_info(self) -> dict:
+        names = [r[0] for r in self._store._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name").fetchall()]
+        tables = []
+        for name in names:
+            cols = [dict(r) for r in self._store._conn.execute(
+                f"PRAGMA table_info({name})").fetchall()]
+            try:
+                n = int(self._store._conn.execute(
+                    f"SELECT COUNT(*) FROM {name}").fetchone()[0])
+            except Exception:
+                n = None
+            tables.append({"name": name, "rows": n, "columns": cols})
+        return {"schema_version": "E5", "tables": tables, "scopes": self.scopes()}
+
+    def jobs_list(self, *, status: str | None = None, limit: int = 100) -> list[dict]:
+        return self._jobs.list(status=status, limit=limit)
+
     # ---------------------------------------------------------------- provider
     def list_items(self, *, scope: str | None = None, limit: int | None = None,
                    exclude_archived: bool = True) -> list[dict]:

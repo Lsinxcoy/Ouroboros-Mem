@@ -126,6 +126,18 @@ Provider 每个 profile 使用独立 DB：`<hermes_home>/memories/ouroboros_mem.
 
 测试：`tests/test_benchmark.py`、`tests/test_defaults_unchanged.py`（10 项）。
 
+## 产品化（E5）
+
+- **MCP**：新增 `memory_update / memory_delete / memory_list / memory_schema / memory_ingest / memory_graph / memory_export`；`memory_write` 支持 `redact`。
+- **REST**：`src/ouroboros_mem/rest.py`，stdlib `http.server`；默认只绑 `127.0.0.1`，非 loopback 必须有 token。
+  - `GET /healthz`、`GET /v1/search`、`POST /v1/ingest`、`POST /v1/write`
+  - `GET/PATCH/DELETE /v1/items/{id}`、`GET /v1/jobs`、`GET /v1/schema`、`GET /v1/export`
+- **导出**：`export_jsonl()` / `export_markdown()`；JSONL 每行一条，Markdown 按 scope 分组；可选 `redact=True`。
+- **脱敏**：`redact.py` 扫描/替换邮箱、手机号、API key、AWS key、私钥块；`scan()` 只回掩码预览。
+- **边界**：多租户/ACL、dashboard graph 视图未做；REST 只适合本机/受信网络。
+
+测试：`tests/test_redact.py`、`tests/test_export.py`、`tests/test_mcp_crud.py`、`tests/test_rest_api.py`（19 项）。
+
 ## 测试
 
 ```bash

@@ -11,6 +11,7 @@ dependencies = []
 
 [project.scripts]
 ouroboros-mem-mcp = "ouroboros_mem.mcp_server:main"
+ouroboros-mem-rest = "ouroboros_mem.rest:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

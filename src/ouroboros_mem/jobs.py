@@ -89,6 +89,17 @@ class JobQueue:
         return {"ok": True, "id": str(job_id), "status": status,
                 "attempts": attempts}
 
+    def list(self, *, status: str | None = None, limit: int = 100) -> list[dict]:
+        if status:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs WHERE status=? ORDER BY created_at DESC LIMIT ?",
+                (str(status), int(limit))).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?",
+                (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+
     def stats(self) -> dict:
         rows = self._conn.execute(
             "SELECT status, COUNT(*) n FROM jobs GROUP BY status").fetchall()

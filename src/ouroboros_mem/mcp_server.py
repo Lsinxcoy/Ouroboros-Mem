@@ -71,6 +71,7 @@ TOOLS = [
                 "memory_type": {"type": "string"},
                 "network": {"type": "string"},
                 "memory_tier": {"type": "string"},
+                "redact": {"type": "boolean", "default": False},
             },
         },
     },
@@ -270,6 +271,86 @@ TOOLS = [
         "description": "跑 P3-4 基准套件（临时库，返回 metrics/baseline/delta/checks）。",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "memory_update",
+        "description": "更新一条记忆：旧条失效，新条写入；历史仍可查。",
+        "inputSchema": {
+            "type": "object", "required": ["id", "content", "source"],
+            "properties": {
+                "id": {"type": "string"}, "content": {"type": "string"},
+                "source": {"type": "object"},
+                "reason": {"type": "string", "default": "update"},
+                "redact": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "memory_delete",
+        "description": "软删除一条记忆（写失效区间，不删正文）；SELF 保护区拒绝。",
+        "inputSchema": {
+            "type": "object", "required": ["id"],
+            "properties": {"id": {"type": "string"},
+                           "reason": {"type": "string", "default": "delete"}},
+        },
+    },
+    {
+        "name": "memory_list",
+        "description": "列出当前有效记忆，可按 scope/kind 过滤。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string"},
+                "kind": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500,
+                          "default": 100},
+            },
+        },
+    },
+    {
+        "name": "memory_schema",
+        "description": "返回表、列、行数与 scope 列表（只读）。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "memory_ingest",
+        "description": "raw-first 写入一轮 user/assistant 对话；无 extractor 时只写原文。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user_text": {"type": "string"},
+                "assistant_text": {"type": "string"},
+                "session": {"type": "string"},
+                "redact": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "memory_graph",
+        "description": "读取双时间轴图；传 name 时按实体名查实体与提及。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "as_of": {"type": "number"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000,
+                          "default": 200},
+            },
+        },
+    },
+    {
+        "name": "memory_export",
+        "description": "导出 JSONL 或 Markdown（可选 PII redaction）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "format": {"type": "string", "enum": ["jsonl", "markdown"],
+                           "default": "jsonl"},
+                "scope": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5000},
+                "redact": {"type": "boolean", "default": False},
+            },
+        },
+    },
 ]
 
 
@@ -285,9 +366,13 @@ class Server:
 
     def handle(self, name: str, args: dict) -> object:
         if name == "memory_write":
+            content = str(args["content"])
+            if args.get("redact"):
+                from .redact import redact
+                content = redact(content)
             return self.core.write(
                 kind=str(args["kind"]),
-                content=str(args["content"]),
+                content=content,
                 source=args["source"],
                 importance=args.get("importance"),
                 structured=args.get("structured"),
@@ -397,6 +482,49 @@ class Server:
         if name == "memory_benchmark":
             from .eval import run_memory_benchmark
             return run_memory_benchmark()
+        if name == "memory_update":
+            content = str(args["content"])
+            if args.get("redact"):
+                from .redact import redact
+                content = redact(content)
+            return self.core.update_item(
+                str(args["id"]), content, source=args["source"],
+                reason=str(args.get("reason", "update")))
+        if name == "memory_delete":
+            return self.core.delete_item(
+                str(args["id"]), reason=str(args.get("reason", "delete")),
+                by="mcp")
+        if name == "memory_list":
+            rows = self.core.list_items(
+                scope=args.get("scope"), limit=int(args.get("limit", 100)))
+            kind = args.get("kind")
+            if kind:
+                rows = [r for r in rows if str(r.get("kind")) == str(kind)]
+            return rows
+        if name == "memory_schema":
+            return self.core.schema_info()
+        if name == "memory_ingest":
+            user = str(args.get("user_text") or "")
+            assistant = str(args.get("assistant_text") or "")
+            if args.get("redact"):
+                from .redact import redact
+                user, assistant = redact(user), redact(assistant)
+            return self.core.ingest_turn(
+                user, assistant, session_id=args.get("session"), inline=True)
+        if name == "memory_graph":
+            if args.get("name"):
+                return self.core.entity_lookup(
+                    str(args["name"]), as_of=args.get("as_of"))
+            g = self.core.graph(as_of=args.get("as_of"))
+            lim = int(args.get("limit", 200))
+            return {"as_of": g["as_of"], "nodes": g["nodes"][:lim],
+                    "edges": g["edges"][:lim]}
+        if name == "memory_export":
+            from .export import export_jsonl, export_markdown
+            fmt = str(args.get("format", "jsonl"))
+            fn = export_markdown if fmt == "markdown" else export_jsonl
+            return fn(self.core, scope=args.get("scope"),
+                      limit=args.get("limit"), redact=bool(args.get("redact")))
         raise ValueError(f"unknown tool: {name}")
 
 
