@@ -9,6 +9,8 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5EEAD4?style=flat-square&labelColor=0B1422)](https://www.python.org/)
 [![零运行时依赖](https://img.shields.io/badge/runtime%20deps-0-A78BFA?style=flat-square&labelColor=0B1422)](#设计不变量)
 [![测试](https://img.shields.io/badge/tests-370%20passing-34D399?style=flat-square&labelColor=0B1422)](#开发)
+[![CI](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml/badge.svg)](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml)
+[![许可证](https://img.shields.io/badge/license-MIT-34D399?style=flat-square&labelColor=0B1422)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio-60A5FA?style=flat-square&labelColor=0B1422)](#mcp-server)
 [![SQLite](https://img.shields.io/badge/storage-SQLite-FBBF24?style=flat-square&labelColor=0B1422)](#架构)
 
@@ -216,3 +218,7 @@ assets/               hero、architecture、social preview
 
 本仓库只包含记忆核心，不包含任何宿主智能体的运行时、编排、连接器或 UI。
 embedding、抽取、重排是宿主的职责；核心保持确定性、本地优先、可审计。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
