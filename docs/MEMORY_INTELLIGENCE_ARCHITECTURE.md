@@ -604,3 +604,27 @@ class MemoryProvider:
 ## 13. 一句话
 
 **这不是“给 Ouroboros Mem 加一个向量库”，而是给它加一条可关闭、可审计、可评测的“语义生产线”：宿主负责理解，Core 负责治理，评测负责裁决。**
+
+---
+
+## 14. Schema-Mem borrowing (opt-in)
+
+Schema-Mem (`arXiv:2612.03541`) 的可借机制已作为 E3 语义层的默认关闭扩展落地：
+
+- **事实单元**：普通 `items` + `schema_unit=1`；`structured.schema` 保存
+  proposition/keywords/tags；不新增第二套内容存储。
+- **事实链接**：独立 `schema_links` 表，带 confidence、reason、evidence、
+  model_id、prompt_version、scope、valid_from/valid_to 和 provenance。
+- **检索**：`query_hybrid_v2` 可增加第五个 `schema` RRF 通道；默认关闭，
+  `schema_retrieval_enabled=False` 时 channel/排序不变。
+- **批处理**：`schema_link_turn` / `schema_update_turn` 走现有 job queue；
+  宿主通过 `SchemaLinker` / `SchemaUpdater` 协议注入 LLM，core 不 import 网络。
+- **更新治理**：绝不 `UPDATE items SET content=...`；新事实写成 successor，
+  旧 unit 关闭 `valid_to`，并写 `supersedes` / `updates` 边。Schema-Mem 的
+  `update_neighbor` 原地改写被明确拒绝。
+- **评测**：schema unit 通过 `structured.source_item_ids` 映射回 raw gold；
+  benchmark 用 raw-only baseline DB 与 schema DB 对照，避免 schema unit 命中
+  被误算成 false negative。
+
+默认值全部为 false；真实 benchmark 结果未产出前，不切换默认，也不宣称
+production benefit。

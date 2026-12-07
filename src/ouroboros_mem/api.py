@@ -133,6 +133,9 @@ class MemoryCore:
         self._extractor = extractor
         self._vector_index = vector_index
         self._reranker = reranker
+        # Schema-Mem: host adapters are optional and never imported by core.
+        self._schema_linker = None
+        self._schema_updater = None
         self._slots_read: set[str] = set()
         self._store = Store(db_path)
         # 效用统计的内存缓存：`query` 是最热路径，每次读 JSON + 每次写 JSON
@@ -243,7 +246,8 @@ class MemoryCore:
               memory_tier: str | None = None,
               source_channel: str | None = None,
               gate_utility: float | None = None,
-              gate_surprise: float | None = None) -> dict:
+              gate_surprise: float | None = None,
+              schema_unit: bool | None = None) -> dict:
         """`split=None` → 自动按内容散列分到 dev/heldout（同一内容永远同一边）。
 
         显式传 `"dev"` / `"heldout"` 时以调用方为准（审计/测试用）。
@@ -279,6 +283,10 @@ class MemoryCore:
         if source_channel is not None:
             trust = min(trust, channel_cap(str(source_channel)))
         st = dict(structured or {})
+        schema_flag = (bool(schema_unit) if schema_unit is not None
+                       else bool(st.get("schema_unit")))
+        if schema_flag and not bool(self._slot("schema_units_enabled", False)):
+            schema_flag = False
         # E1-3: classify procedures; admission is shadow-only until enabled.
         if kind == "procedural":
             st.setdefault("skill_kind", classify_skill_kind(content, st))
@@ -346,6 +354,11 @@ class MemoryCore:
         if not tainted and self._store.session_tainted(provenance.get("session")):
             tainted = 1
         digest = content_hash(content)
+        # A fact-level schema unit is a different object from the raw turn even
+        # when the proposition text happens to equal the raw text. Keep their
+        # dedupe hashes separate; raw hashes stay byte-identical.
+        if schema_flag:
+            digest = content_hash(content + "\x1e[schema]")
 
         # ④ 去重：同 hash 合并  # paper:2606.04329 §4
         dup = self._store.by_hash(digest)
@@ -513,6 +526,7 @@ class MemoryCore:
             "gate_score": (st.get("gate") or {}).get("score"),
             "gate_status": (gate["status"] if source_channel is not None else None),
             "m_source": st.get("m_source"), "protected": protected,
+            "schema_unit": 1 if schema_flag else 0,
         }, token=self._writer_token)
         # P2-5：内容版本账本（原文 v0）
         self._store.add_version(item_id, 0, content, now, "write", provenance.get("parents"))
@@ -1618,6 +1632,14 @@ class MemoryCore:
                     if res.get("ingest_status") == "failed":
                         raise InvalidPayload(str(res.get("error") or "extract-failed"))
                     self._jobs.finish(job["id"], res)
+                elif kind == "schema_link_turn":
+                    from .intelligence.schema_links import run_schema_link_job
+                    res = run_schema_link_job(self, payload)
+                    self._jobs.finish(job["id"], res)
+                elif kind == "schema_update_turn":
+                    from .intelligence.schema_update import run_schema_update_job
+                    res = run_schema_update_job(self, payload)
+                    self._jobs.finish(job["id"], res)
                 elif kind == "embed_item":
                     res = self.index_items(payload.get("item_ids"))
                     self._jobs.finish(job["id"], res)
@@ -1639,7 +1661,8 @@ class MemoryCore:
 
     # ------------------------------------------------------------ E3 intelligence
     def bind_intelligence(self, *, embedder=None, extractor=None,
-                          vector_index=None, reranker=None) -> dict:
+                          vector_index=None, reranker=None,
+                          schema_linker=None, schema_updater=None) -> dict:
         """Host injects the optional semantic components (no network in core)."""
         if embedder is not None:
             self._embedder = embedder
@@ -1649,10 +1672,240 @@ class MemoryCore:
             self._vector_index = vector_index
         if reranker is not None:
             self._reranker = reranker
+        if schema_linker is not None:
+            self._schema_linker = schema_linker
+        if schema_updater is not None:
+            self._schema_updater = schema_updater
         return {"embedder": self._embedder is not None,
                 "extractor": self._extractor is not None,
                 "vector_index": self._vector_index is not None,
-                "reranker": self._reranker is not None}
+                "reranker": self._reranker is not None,
+                "schema_linker": self._schema_linker is not None,
+                "schema_updater": self._schema_updater is not None}
+
+    def schema_unit_views(self, item_ids: list[str] | None = None):
+        """Return parsed SchemaUnitView objects for active fact-level items."""
+        from .intelligence.schema_units import schema_unit_view
+        if item_ids is None:
+            items = self._store.schema_unit_items()
+        else:
+            items = [self._store.get(str(i)) for i in item_ids]
+        out = []
+        for item in items:
+            view = schema_unit_view(item) if item else None
+            if view is not None:
+                out.append(view)
+        return out
+
+    def schema_candidates(self, unit_id: str, k: int = 5):
+        """Deterministic lexical candidates for one schema unit (no LLM)."""
+        from .intelligence.schema_units import schema_unit_view
+        target = self._store.get(str(unit_id))
+        view = schema_unit_view(target) if target else None
+        if view is None:
+            return []
+        items = self._store.schema_unit_items(scope=view.scope, as_of=self._clock())
+        linked = {row["to_item_id"] for row in
+                  self._store.schema_links_of(view.item_id, direction="out")}
+        originals = {}
+        ranked_inputs = []
+        for item in items:
+            iid = str(item.get("id") or "")
+            if not iid or iid == view.item_id or iid in linked:
+                continue
+            st = item.get("structured") or {}
+            schema = st.get("schema") or {}
+            blob = " ".join([str(item.get("content") or ""),
+                             " ".join(str(x) for x in (schema.get("keywords") or [])),
+                             " ".join(str(x) for x in (schema.get("tags") or []))]).strip()
+            if not blob:
+                continue
+            clone = dict(item)
+            clone["content"] = blob
+            clone["content_bg"] = None
+            originals[iid] = item
+            ranked_inputs.append(clone)
+        if not ranked_inputs:
+            return []
+        query = " ".join([view.content, " ".join(view.keywords), " ".join(view.tags)])
+        hits = score_items(query, ranked_inputs, now=self._clock())
+        out = []
+        for hit in hits:
+            original = originals.get(str(hit["item"]["id"]))
+            parsed = schema_unit_view(original) if original else None
+            if parsed is not None:
+                out.append(parsed)
+            if len(out) >= int(k):
+                break
+        return out
+
+    def schema_links(self, item_id: str | None = None, *,
+                     direction: str = "both") -> list[dict]:
+        if item_id is not None:
+            return self._store.schema_links_of(
+                str(item_id), now=self._clock(), direction=direction)
+        rows = self._store._conn.execute(
+            "SELECT * FROM schema_links WHERE valid_to IS NULL "
+            "ORDER BY confidence DESC, created_at ASC, id ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    @_transactional
+    def link_schema_units(self, links, *, model_id: str = "",
+                          prompt_version: str = "", turn_hash: str | None = None,
+                          safe: bool = False) -> dict:
+        """Validate already-host-produced links and persist accepted ones."""
+        from .intelligence.schema_links import validate_schema_links
+        now = self._clock()
+        links = list(links or [])
+        endpoint_ids = set()
+        for link in links:
+            endpoint_ids.add(str(getattr(link, "from_id", "") or ""))
+            endpoint_ids.add(str(getattr(link, "to_id", "") or ""))
+        endpoint_ids.discard("")
+        views = {v.item_id: v for v in self.schema_unit_views(list(endpoint_ids))}
+        active_ids = set()
+        scopes = {}
+        for iid in endpoint_ids:
+            item = self._store.get(str(iid))
+            if item is None:
+                continue
+            vt = item.get("valid_to")
+            if vt is not None and float(vt) <= now:
+                continue
+            active_ids.add(str(iid))
+            scopes[str(iid)] = str(item.get("scope") or "default")
+        counts_rows = self._store._conn.execute(
+            "SELECT from_item_id, COUNT(*) AS n FROM schema_links "
+            "WHERE valid_to IS NULL GROUP BY from_item_id").fetchall()
+        existing_counts = {str(r["from_item_id"]): int(r["n"]) for r in counts_rows}
+        accepted, rejected = validate_schema_links(
+            links, units_by_id=views, active_ids=active_ids, scopes=scopes,
+            max_per_unit=int(self._slot("schema_link_max_per_unit", 8)),
+            min_confidence=float(self._slot("schema_link_min_confidence", 0.6)),
+            existing_counts=existing_counts, safe=bool(safe))
+        written_ids = []
+        for row in accepted:
+            inserted, link_id = self._store.add_schema_link(
+                from_item_id=row["from_id"], to_item_id=row["to_id"],
+                relation=row["relation"], confidence=row["confidence"],
+                reason=row["reason"], evidence=row["evidence"],
+                model_id=str(model_id or ""), prompt_version=str(prompt_version or ""),
+                scope=row["scope"],
+                provenance={"turn_hash": turn_hash, "model_id": model_id,
+                            "prompt_version": prompt_version},
+                source_rank=row.get("source_rank"), source_score=row.get("source_score"),
+                valid_from=now)
+            if inserted:
+                written_ids.append(link_id)
+        self._store.log(now, "schema.link", None,
+                        {"written": len(written_ids), "rejected": len(rejected),
+                         "model_id": model_id, "prompt_version": prompt_version})
+        return {"written": len(written_ids), "link_ids": written_ids,
+                "rejected": rejected, "unit_ids": sorted(endpoint_ids)}
+
+    @_transactional
+    def apply_schema_patches(self, patches, *, model_id: str = "",
+                             prompt_version: str = "", turn_hash: str | None = None) -> dict:
+        """Apply host-proposed schema updates as versioned successors.
+
+        The target item's ``content`` is never modified. The new item gets a
+        ``supersedes`` edge and the old item is closed with ``valid_to``.
+        """
+        from .intelligence.schema_units import schema_unit_view
+        if not bool(self._slot("schema_update_enabled", False)):
+            return {"written": 0, "new_ids": [],
+                    "rejected": [{"reason": "schema-update-disabled"}]}
+        now = self._clock()
+        accepted = []
+        rejected = []
+        new_ids = []
+        min_conf = float(self._slot("schema_update_min_confidence", 0.7))
+        for idx, patch in enumerate(patches or []):
+            target_id = str(getattr(patch, "target_id", "") or "")
+            target = self._store.get(target_id)
+            view = schema_unit_view(target) if target else None
+            if view is None:
+                rejected.append({"index": idx, "target_id": target_id,
+                                 "reason": "target-not-schema-unit"})
+                continue
+            if target.get("valid_to") is not None and float(target["valid_to"]) <= now:
+                rejected.append({"index": idx, "target_id": target_id,
+                                 "reason": "target-inactive"})
+                continue
+            try:
+                confidence = float(getattr(patch, "confidence", 0.0))
+            except (TypeError, ValueError):
+                confidence = -1.0
+            if not math.isfinite(confidence) or confidence < min_conf:
+                rejected.append({"index": idx, "target_id": target_id,
+                                 "reason": "low-confidence"})
+                continue
+            action = str(getattr(patch, "action", "update") or "update")
+            if action not in {"update", "strengthen"}:
+                rejected.append({"index": idx, "target_id": target_id,
+                                 "reason": "action-not-allowed"})
+                continue
+            content = str(getattr(patch, "content", "") or "").strip()
+            if len(content) < 4:
+                rejected.append({"index": idx, "target_id": target_id,
+                                 "reason": "content-too-short"})
+                continue
+            if normalize(content) == normalize(target.get("content") or ""):
+                rejected.append({"index": idx, "target_id": target_id,
+                                 "reason": "no-change"})
+                continue
+            base_st = dict(target.get("structured") or {})
+            schema = dict(base_st.get("schema") or {})
+            keywords = getattr(patch, "keywords", ()) or schema.get("keywords") or []
+            tags = getattr(patch, "tags", ()) or schema.get("tags") or []
+            schema.update({
+                "content": content,
+                "keywords": [str(x) for x in keywords],
+                "tags": [str(x) for x in tags],
+                "supersedes": target_id,
+                "patch_reason": str(getattr(patch, "reason", "") or ""),
+                "source_item_ids": list(base_st.get("source_item_ids") or []),
+                "model_id": str(model_id or ""),
+                "prompt_version": str(prompt_version or ""),
+            })
+            base_st["schema_unit"] = True
+            base_st["schema"] = schema
+            base_st["schema_key"] = "sha256:" + hashlib.sha256(
+                content.encode("utf-8")).hexdigest()[:16]
+            r = self.write(
+                "semantic", content,
+                {"type": "inference", "trust": 0.5, "session": None,
+                 "parents": [target_id], "tool": "schema_update"},
+                refs=[target_id],
+                structured=base_st,
+                importance=float(target.get("importance") or 0.5),
+                slot=target.get("slot"), scope=target.get("scope"),
+                node_type=target.get("node_type"), memory_type=target.get("memory_type"),
+                network=target.get("network"), memory_tier=target.get("memory_tier"),
+                schema_unit=True)
+            new_id = str(r.get("id") or "")
+            if not new_id or new_id == target_id:
+                rejected.append({"index": idx, "target_id": target_id,
+                                 "reason": "no-successor"})
+                continue
+            self._store.add_ref(new_id, target_id, "supersedes")
+            self._store.add_ref(target_id, new_id, "superseded_by")
+            self._store.set_valid_to(target_id, now)
+            self._store.add_schema_link(
+                from_item_id=new_id, to_item_id=target_id, relation="updates",
+                confidence=confidence, reason=str(getattr(patch, "reason", "") or ""),
+                model_id=str(model_id or ""), prompt_version=str(prompt_version or ""),
+                scope=str(target.get("scope") or "default"),
+                provenance={"turn_hash": turn_hash, "patch": True},
+                valid_from=now)
+            accepted.append({"target_id": target_id, "new_id": new_id,
+                             "confidence": confidence})
+            new_ids.append(new_id)
+        self._store.log(now, "schema.update", None,
+                        {"written": len(new_ids), "rejected": len(rejected),
+                         "model_id": model_id, "prompt_version": prompt_version})
+        return {"written": len(new_ids), "new_ids": new_ids,
+                "accepted": accepted, "rejected": rejected}
 
     def _vector(self):
         if self._vector_index is not None:
@@ -1717,11 +1970,87 @@ class MemoryCore:
             return None
         return it
 
+    def _schema_channel(self, q: str, *, k: int, as_of: float | None,
+                        scope: str | None, safe: bool,
+                        use_schema: bool | None = None) -> list[dict]:
+        """Optional fifth channel: schema-unit lexical hits + linked units.
+
+        This is deterministic and never calls the host linker; it only reads
+        facts and links that were already admitted by ``link_schema_units``.
+        """
+        flag = (bool(use_schema) if use_schema is not None
+                else bool(self._slot("schema_retrieval_enabled", False)))
+        if not flag:
+            return []
+        units = self._store.schema_unit_items(scope=scope, as_of=as_of, safe=safe)
+        if not units:
+            return []
+        originals = {str(it["id"]): it for it in units}
+        scored = []
+        for it in units:
+            st = it.get("structured") or {}
+            schema = st.get("schema") or {}
+            blob = " ".join([str(it.get("content") or ""),
+                             " ".join(str(x) for x in (schema.get("keywords") or [])),
+                             " ".join(str(x) for x in (schema.get("tags") or []))]).strip()
+            if not blob:
+                continue
+            clone = dict(it)
+            clone["content"] = blob
+            clone["content_bg"] = None
+            scored.append(clone)
+        if not scored:
+            return []
+        hits = score_items(q, scored, now=self._clock())
+        seed_ids = [str(h["item"]["id"]) for h in hits[:max(int(k), 8)]]
+        out = []
+        seen = set()
+        for hit in hits:
+            iid = str(hit["item"]["id"])
+            if iid in seen:
+                continue
+            seen.add(iid)
+            out.append({"item": originals[iid],
+                        "score": float(hit.get("score") or 0.0),
+                        "breakdown": {"schema": float(hit.get("score") or 0.0),
+                                      "via_schema_link": False,
+                                      "fusion": "rrf"}})
+        max_links = int(self._slot("schema_expand_max", 8))
+        min_conf = float(self._slot("schema_link_min_confidence", 0.6))
+        for seed_id in seed_ids:
+            for link in self._store.schema_links_of(seed_id, now=as_of or self._clock()):
+                if float(link.get("confidence") or 0.0) < min_conf:
+                    continue
+                other_id = (str(link["to_item_id"]) if str(link["from_item_id"]) == seed_id
+                            else str(link["from_item_id"]))
+                if other_id in seen or other_id not in originals:
+                    # If the linked unit is already a direct schema hit, mark it
+                    # as link-expanded rather than dropping the edge.
+                    existing = next((h for h in out
+                                     if str(h["item"]["id"]) == other_id), None)
+                    if existing is not None:
+                        existing["breakdown"]["via_schema_link"] = True
+                        existing["breakdown"]["link_from"] = seed_id
+                    continue
+                item = self._active(other_id, as_of=as_of, scope=scope, safe=safe)
+                if item is None:
+                    continue
+                seen.add(other_id)
+                out.append({"item": item, "score": float(link.get("confidence") or 0.0),
+                            "breakdown": {"schema": float(link.get("confidence") or 0.0),
+                                          "via_schema_link": True,
+                                          "link_from": seed_id,
+                                          "fusion": "rrf"}})
+                if len(out) >= max(int(k), 8) + max_links:
+                    return out
+        return out
+
     def query_hybrid_v2(self, q: str, k: int = 8, *, as_of: float | None = None,
                         scope: str | None = None, safe: bool = True,
                         weights: dict | None = None, rerank: bool = False,
                         record_event: bool = True,
-                        return_meta: bool = False):
+                        return_meta: bool = False,
+                        use_schema: bool | None = None):
         """Lexical + vector + structured + entity graph, fused with RRF.
 
         Any optional channel failing is skipped (fail-open); lexical always runs.
@@ -1822,6 +2151,23 @@ class MemoryCore:
         if grows:
             channels.append("graph")
             rankings.append([h["item"]["id"] for h in grows])
+        srows = self._schema_channel(q, k=max(k, 16), as_of=as_of,
+                                     scope=scope, safe=safe,
+                                     use_schema=use_schema)
+        if srows:
+            channels.append("schema")
+            rankings.append([h["item"]["id"] for h in srows])
+            w["schema"] = float(self._slot("schema_retrieval_weight", 0.10))
+            for hit in srows:
+                iid = str(hit["item"]["id"])
+                existing = by_id.get(iid)
+                if existing is None:
+                    by_id[iid] = hit
+                else:
+                    bd = dict(existing.get("breakdown") or {})
+                    bd.update({k: v for k, v in (hit.get("breakdown") or {}).items()
+                               if k in ("schema", "via_schema_link", "link_from")})
+                    existing["breakdown"] = bd
         if not channels:
             return self.query(q, k=k, as_of=as_of, scope=scope, safe=safe)
         ws = [w.get(name, 0.0) for name in channels]

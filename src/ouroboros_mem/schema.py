@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS items (
   memory_type    TEXT NOT NULL DEFAULT 'normal',
   protected      INTEGER NOT NULL DEFAULT 0,
   network        TEXT NOT NULL DEFAULT 'semantic',
-  memory_tier    TEXT NOT NULL DEFAULT 'long_term'
+  memory_tier    TEXT NOT NULL DEFAULT 'long_term',
+  schema_unit    INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_items_hash ON items(hash);
 CREATE INDEX IF NOT EXISTS ix_items_kind ON items(kind);
@@ -291,6 +292,33 @@ CREATE TABLE IF NOT EXISTS entity_relations (
 );
 CREATE INDEX IF NOT EXISTS ix_relations_from ON entity_relations(from_entity);
 CREATE INDEX IF NOT EXISTS ix_relations_to ON entity_relations(to_entity);
+
+-- Schema-Mem: auditable fact-to-fact links. Additive; default-off by convention.
+CREATE TABLE IF NOT EXISTS schema_links (
+  id             TEXT PRIMARY KEY,
+  from_item_id   TEXT NOT NULL,
+  to_item_id     TEXT NOT NULL,
+  relation       TEXT NOT NULL,
+  confidence     REAL NOT NULL,
+  reason         TEXT NOT NULL DEFAULT '',
+  evidence       TEXT NOT NULL DEFAULT '',
+  model_id       TEXT NOT NULL DEFAULT '',
+  prompt_version TEXT NOT NULL DEFAULT '',
+  source_rank    INTEGER,
+  source_score   REAL,
+  scope          TEXT NOT NULL DEFAULT 'default',
+  provenance     TEXT,
+  valid_from     REAL,
+  valid_to       REAL,
+  created_at     REAL NOT NULL,
+  UNIQUE(from_item_id, to_item_id, relation)
+);
+CREATE INDEX IF NOT EXISTS ix_schema_links_from
+  ON schema_links(from_item_id, valid_to);
+CREATE INDEX IF NOT EXISTS ix_schema_links_to
+  ON schema_links(to_item_id, valid_to);
+CREATE INDEX IF NOT EXISTS ix_schema_links_scope
+  ON schema_links(scope, valid_to);
 
 -- E3-2: idempotent extraction runs (audit, not truth).
 CREATE TABLE IF NOT EXISTS ingest_runs (

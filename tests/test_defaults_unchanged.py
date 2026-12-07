@@ -39,9 +39,22 @@ def test_schema_additive_and_reopen(tmp_path, src_ok):
     core._store.close()
     core2 = MemoryCore(p)
     expected = {"item_vectors", "entities", "entity_mentions",
-                "entity_relations", "ingest_runs", "jobs", "belief_state"}
+                "entity_relations", "ingest_runs", "jobs", "belief_state",
+                "schema_links"}
     got = {r[0] for r in core2._store._conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
     assert expected <= got
     assert core2.stats()["count"] == n
     core2._store.close()
+
+
+def test_schema_mem_defaults_are_off(tmp_path):
+    core = MemoryCore(str(tmp_path / "m.db"))
+    assert core._slot("schema_units_enabled", False) is False
+    assert core._slot("schema_links_enabled", False) is False
+    assert core._slot("schema_retrieval_enabled", False) is False
+    assert core._slot("schema_update_enabled", False) is False
+    row = core._store._conn.execute(
+        "SELECT COUNT(*) AS n FROM schema_links").fetchone()
+    assert int(row["n"]) == 0
+    core._store.close()

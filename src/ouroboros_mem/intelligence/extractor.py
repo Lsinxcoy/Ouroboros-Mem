@@ -6,6 +6,7 @@ import re
 from ..errors import InvalidPayload
 from ..rules import VALID_KINDS
 from ..taxonomy import resolve_taxonomy
+from .schema_units import validate_proposition
 
 _SECRET = re.compile(
     r"(-----BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY-----"
@@ -49,6 +50,8 @@ def validate_candidates(raw_text: str, candidates, spec: dict | None = None):
                 resolve_taxonomy(kind, content, dict(getattr(cand, "structured", None) or {}))
             except InvalidPayload:
                 reason = "taxonomy-invalid"
+            if reason is None and bool(cfg.get("schema_units_enabled", False)):
+                reason = validate_proposition(raw_text, cand, cfg)
         if reason is None and len(accepted) >= max_n:
             reason = "over-cap"
         if reason is not None:

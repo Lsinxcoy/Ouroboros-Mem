@@ -8,7 +8,7 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5EEAD4?style=flat-square&labelColor=0B1422)](https://www.python.org/)
 [![Zero runtime dependencies](https://img.shields.io/badge/runtime%20deps-0-A78BFA?style=flat-square&labelColor=0B1422)](#design-invariants)
-[![Tests](https://img.shields.io/badge/tests-370%20passing-34D399?style=flat-square&labelColor=0B1422)](#development)
+[![Tests](https://img.shields.io/badge/tests-399%20passing-34D399?style=flat-square&labelColor=0B1422)](#development)
 [![CI](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml/badge.svg)](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34D399?style=flat-square&labelColor=0B1422)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio-60A5FA?style=flat-square&labelColor=0B1422)](#mcp-server)
@@ -178,6 +178,7 @@ heldout set is required before the default changes. See
 | E4 benchmark gate | implemented — heldout adapter; default switch rejected |
 | E5 product surface | implemented — MCP CRUD, REST, export, redaction |
 | E6 real embedding benchmark | implemented — +18.8 recall@5 on LoCoMo; p95 gate passed at 1.97×; staged rollout at 10% |
+| E6.2 Schema-Mem borrowing | implemented — fact units, auditable links, opt-in channel, versioned updates, ablation harness; default off |
 
 Not included yet: multi-tenant ACL, multimodal artifacts, graph page in the
 dashboard.
@@ -189,6 +190,7 @@ dashboard.
 - [Benchmark report](docs/BENCH_REPORT.md)
 - [E6 real embedding benchmark](docs/E6_REAL_EMBEDDING_BENCH.md)
 - [E6 results](docs/E6_RESULTS.md)
+- [Schema-Mem borrowing results](docs/SCHEMA_MEM_RESULTS.md)
 - [Hermes provider runbook](docs/HERMES_MEMORY_PROVIDER_RUNBOOK.md)
 - [Boundary solutions](docs/BOUNDARY_PAPER_SOLUTIONS.md)
 - [Enhancement roadmap](docs/ENHANCEMENT_ROADMAP.md)
@@ -200,7 +202,7 @@ PYTHONPATH=src python -m pytest tests -q
 ```
 
 ```text
-370 passed, 3 skipped
+399 passed, 3 skipped
 ```
 
 Repository layout:
@@ -222,7 +224,7 @@ src/ouroboros_mem/
   rest.py             loopback REST API
 integrations/embeddings/  optional OpenAI-compatible embedder (host-side)
 scripts/bench_standard.py standard LoCoMo/LongMemEval benchmark
-tests/                370 tests
+tests/                399 tests
 assets/               hero, architecture, social preview
 ```
 

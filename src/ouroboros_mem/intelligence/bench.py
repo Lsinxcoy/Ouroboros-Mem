@@ -59,27 +59,39 @@ def _pct(values, q: float):
     return vals[idx]
 
 
-def _case_metrics(hits: list[dict], gold: set[str], k: int) -> dict:
-    ids = [str(h["item"]["id"]) for h in hits]
+def _hit_evidence(hit: dict, evidence_map: dict[str, list[str]] | None) -> set[str]:
+    """Map a hit (possibly a schema unit) back to raw evidence item IDs."""
+    item = hit.get("item") or {}
+    sid = str(item.get("id") or "")
+    if not evidence_map:
+        return {sid}
+    return set(str(x) for x in evidence_map.get(sid, [sid]))
+
+
+def _case_metrics(hits: list[dict], gold: set[str], k: int, *,
+                  evidence_map: dict[str, list[str]] | None = None) -> dict:
+    expanded = [_hit_evidence(h, evidence_map) for h in hits[:k]]
     gold_n = len(gold)
     if gold_n == 0:
         return {"top1": None, "recall_at_5": None, "mrr": None,
-                "predicted_abstain": len(ids) == 0,
-                "abstention_correct": len(ids) == 0}
-    top1 = 1.0 if ids and ids[0] in gold else 0.0
-    recall = len(set(ids[:k]) & gold) / gold_n
+                "predicted_abstain": len(hits) == 0,
+                "abstention_correct": len(hits) == 0}
+    top1 = 1.0 if expanded and bool(gold & expanded[0]) else 0.0
+    recall = len(set().union(*expanded) & gold) / gold_n if expanded else 0.0
     mrr = 0.0
-    for rank, iid in enumerate(ids[:k], 1):
-        if iid in gold:
+    for rank, evidence in enumerate(expanded, 1):
+        if gold & evidence:
             mrr = 1.0 / rank
             break
     return {"top1": top1, "recall_at_5": recall, "mrr": mrr,
-            "predicted_abstain": False, "abstention_correct": None}
+            "predicted_abstain": False, "abstention_correct": None,
+            "evidence_ids": [sorted(e) for e in expanded]}
 
 
 def run(core, cases: list[dict], *, mode: str = "query",
         use_hybrid_v2: bool = False, split: str | None = None,
-        k: int = 5) -> dict:
+        k: int = 5, use_schema: bool = False,
+        evidence_map: dict[str, list[str]] | None = None) -> dict:
     rows = [c for c in cases if split is None or str(c.get("split")) == str(split)]
     per_case, latencies = [], []
     for case in rows:
@@ -88,14 +100,15 @@ def run(core, cases: list[dict], *, mode: str = "query",
         if use_hybrid_v2:
             hits = core.query_hybrid_v2(
                 str(case["query"]), k=k, as_of=case.get("as_of"),
-                scope=case.get("scope"), safe=safe, record_event=False)
+                scope=case.get("scope"), safe=safe, record_event=False,
+                use_schema=use_schema)
         else:
             hits = core.query(str(case["query"]), k=k, as_of=case.get("as_of"),
                               scope=case.get("scope"), safe=safe, track=False,
                               record_event=False)
         latencies.append((time.perf_counter() - t0) * 1000.0)
         gold = set(case.get("gold_evidence_ids") or [])
-        m = _case_metrics(hits, gold, k)
+        m = _case_metrics(hits, gold, k, evidence_map=evidence_map)
         m.update({"case_id": case["case_id"], "n_hits": len(hits),
                   "latency_ms": round(latencies[-1], 3),
                   "context_chars": sum(len(h["item"].get("content") or "")
@@ -119,8 +132,8 @@ def run(core, cases: list[dict], *, mode: str = "query",
         "n_unlabeled": len(unlabeled),
     }
     return {"mode": mode, "use_hybrid_v2": bool(use_hybrid_v2),
-            "split": split, "k": int(k), "metrics": metrics,
-            "per_case": per_case}
+            "use_schema": bool(use_schema), "split": split, "k": int(k),
+            "metrics": metrics, "per_case": per_case}
 
 
 def bootstrap_ci(values, *, n_boot: int = 1000, seed: int = 0):

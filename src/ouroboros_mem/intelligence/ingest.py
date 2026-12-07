@@ -8,6 +8,7 @@ from ..errors import InvalidPayload
 from .contracts import IngestTurn
 from .entities import EntityGraph
 from .extractor import validate_candidates
+from .schema_units import schema_key, schema_payload
 
 
 def turn_hash(user_text: str, assistant_text: str, *, extractor: str,
@@ -97,14 +98,18 @@ class Ingestor:
         raw_text = "\n".join([turn.user_text, turn.assistant_text])
         spec = {"min_confidence": float(core._slot("extraction_min_confidence", 0.5)),
                 "max_content_chars": int(core._slot("extraction_max_content_chars", 2000)),
-                "max_candidates_per_turn": int(core._slot("extraction_max_candidates", 12))}
+                "max_candidates_per_turn": int(core._slot("extraction_max_candidates", 12)),
+                "schema_units_enabled": bool(core._slot("schema_units_enabled", False)),
+                "schema_max_keywords": int(core._slot("schema_max_keywords", 12)),
+                "schema_max_tags": int(core._slot("schema_max_tags", 8))}
         accepted, rejected = validate_candidates(raw_text, cands, spec)
         cap = float(core._slot("extraction_trust_cap", 0.5))
         raw_trust = float((payload.get("source") or {}).get("trust") or 0.9)
         trust = min(raw_trust, cap)
         tainted = 1 if (payload.get("source") or {}).get("tainted") else 0
         parent_ids = list(payload.get("raw_ids") or [])
-        written, merged = [], []
+        written, merged, schema_ids = [], [], []
+        schema_enabled = bool(core._slot("schema_units_enabled", False))
         eg = EntityGraph(core)
         for cand in accepted:
             st = dict(getattr(cand, "structured", None) or {})
@@ -112,17 +117,26 @@ class Ingestor:
                         "extractor": str(payload.get("extractor") or ""),
                         "model_id": str(payload.get("model_id") or ""),
                         "prompt_version": str(payload.get("prompt_version") or "")})
+            has_schema = bool(schema_enabled and getattr(cand, "proposition", None) is not None)
+            if has_schema:
+                st["schema_unit"] = True
+                st["schema"] = schema_payload(cand)
+                st["schema_key"] = schema_key(cand)
+                st["source_item_ids"] = list(parent_ids)
+                st["source_turn_hash"] = th
             r = core.write(
                 cand.kind, str(cand.content),
                 {"type": "extraction", "trust": trust, "session": turn.session,
                  "parents": parent_ids, "tainted": tainted,
                  "tool": str(payload.get("extractor") or "extractor")},
-                structured=st, importance=0.5)
+                structured=st, importance=0.5, schema_unit=has_schema)
             (merged if r.get("status") in ("merged", "gated", "quarantined")
              else written).append(r["id"])
             iid = r.get("id")
             if not iid:
                 continue
+            if has_schema:
+                schema_ids.append(iid)
             for ent in getattr(cand, "entities", ()) or ():
                 eid = eg.upsert_entity(ent.name, ent.entity_type,
                                        tuple(getattr(ent, "aliases", ()) or ()))
@@ -140,10 +154,37 @@ class Ingestor:
                                 source_item_id=iid,
                                 provenance={"extractor": payload.get("extractor")})
         status = "ok" if not rejected else ("partial" if written or merged else "failed")
+        link_status = None
+        link_job_id = None
+        if schema_ids and bool(core._slot("schema_links_enabled", False)):
+            if getattr(core, "_schema_linker", None) is None:
+                link_status = "not-bound"
+            elif bool(core._slot("schema_link_inline", False)):
+                try:
+                    from .schema_links import run_schema_link_job
+                    link_status = run_schema_link_job(core, {
+                        "unit_ids": schema_ids, "turn_hash": th})["status"]
+                except Exception as ex:  # noqa: BLE001 — linking is best-effort
+                    link_status = f"failed:{type(ex).__name__}"
+            else:
+                job = core.jobs_enqueue(
+                    "schema_link_turn", {"unit_ids": schema_ids, "turn_hash": th},
+                    idempotency_key=f"{th}:schema_link", priority=80)
+                link_job_id = job.get("id")
+                link_status = job.get("status")
+        if (schema_ids and bool(core._slot("schema_update_enabled", False))
+                and getattr(core, "_schema_updater", None) is not None
+                and not bool(core._slot("schema_link_inline", False))):
+            core.jobs_enqueue(
+                "schema_update_turn", {"unit_ids": schema_ids, "turn_hash": th},
+                idempotency_key=f"{th}:schema_update", priority=90)
         self._record_run(payload, status, len(cands), len(written),
                          len(merged), rejected, turn_hash_value=th)
         return {"ingest_status": status, "written": written, "merged": merged,
-                "rejected": rejected, "candidates": len(cands)}
+                "rejected": rejected, "candidates": len(cands),
+                "schema_ids": schema_ids, "schema_count": len(schema_ids),
+                "schema_link_status": link_status,
+                "schema_link_job_id": link_job_id}
 
     def _record_run(self, payload, status, candidates, written, merged,
                     rejected, *, turn_hash_value: str | None = None) -> None:

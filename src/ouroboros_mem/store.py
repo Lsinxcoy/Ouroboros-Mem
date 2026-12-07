@@ -1,5 +1,6 @@
 """SQLite 存储层（唯一持有连接的地方，不对外导出）。"""
 import json
+import hashlib
 import sqlite3
 from contextlib import contextmanager
 
@@ -115,7 +116,9 @@ class Store:
                            ("skill_kind", "TEXT"), ("source_channel", "TEXT"),
                            ("gate_score", "REAL"), ("gate_status", "TEXT"),
                            ("m_source", "TEXT"),
-                           ("protected", "INTEGER NOT NULL DEFAULT 0")):
+                           ("protected", "INTEGER NOT NULL DEFAULT 0"),
+                           # Schema-Mem: fact-level unit flag (additive, default 0).
+                           ("schema_unit", "INTEGER NOT NULL DEFAULT 0")):
             if name not in cols:
                 self._conn.execute(f"ALTER TABLE items ADD COLUMN {name} {decl}")
         # chunks 需要可检索：score_items 要 last_access / decay_rate / importance /
@@ -169,6 +172,10 @@ class Store:
                     f"CREATE INDEX IF NOT EXISTS ix_{table}_{col} ON {table}({col})")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS ix_items_skill_kind ON items(skill_kind)")
+        # Schema-Mem: index must be created after the additive ALTER above.
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_items_schema_unit "
+            "ON items(schema_unit, scope, valid_to)")
         # E2-6: skip receipts share the recall ledger; add the column to old DBs.
         ecols = {r[1] for r in self._conn.execute("PRAGMA table_info(recall_events)")}
         if ecols and "skipped" not in ecols:
@@ -413,8 +420,8 @@ class Store:
                slot, polarity, scope, support, version,
                node_type, memory_type, network, memory_tier,
                skill_kind, source_channel, gate_score, gate_status, m_source,
-               protected)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               protected, schema_unit)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (item["id"], item["kind"], item["content"],
              json.dumps(item.get("structured"), ensure_ascii=False) if item.get("structured") else None,
              item["source_type"], item.get("source_ref"), item["source_trust"],
@@ -438,7 +445,8 @@ class Store:
              item.get("memory_tier") or "long_term",
              item.get("skill_kind"), item.get("source_channel"),
              item.get("gate_score"), item.get("gate_status"),
-             item.get("m_source"), 1 if item.get("protected") else 0),
+             item.get("m_source"), 1 if item.get("protected") else 0,
+             1 if item.get("schema_unit") else 0),
         )
         self._commit()
 
@@ -507,6 +515,97 @@ class Store:
             "AND (valid_to IS NULL OR valid_to > ?)",
             (float(at), from_id, to_id, relation, float(at)))
         self._commit()
+
+    # ---- Schema-Mem: fact-to-fact links ---------------------------------
+    def add_schema_link(self, *, from_item_id: str, to_item_id: str,
+                        relation: str, confidence: float, reason: str = "",
+                        evidence: str = "", model_id: str = "",
+                        prompt_version: str = "", scope: str = "default",
+                        provenance: dict | None = None,
+                        source_rank: int | None = None,
+                        source_score: float | None = None,
+                        valid_from: float | None = None) -> tuple[bool, str]:
+        """Insert an auditable schema link; duplicate (from,to,relation) is a no-op."""
+        link_id = "L-" + hashlib.sha256(
+            f"{from_item_id}|{to_item_id}|{relation}".encode("utf-8")
+        ).hexdigest()[:12]
+        now = float(valid_from if valid_from is not None else
+                    __import__("time").time())
+        cur = self._conn.execute(
+            """INSERT OR IGNORE INTO schema_links
+               (id,from_item_id,to_item_id,relation,confidence,reason,evidence,
+                model_id,prompt_version,source_rank,source_score,scope,provenance,
+                valid_from,valid_to,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)""",
+            (link_id, str(from_item_id), str(to_item_id), str(relation),
+             float(confidence), str(reason or ""), str(evidence or ""),
+             str(model_id or ""), str(prompt_version or ""),
+             None if source_rank is None else int(source_rank),
+             None if source_score is None else float(source_score),
+             str(scope or "default"),
+             json.dumps(provenance or {}, ensure_ascii=False) if provenance else None,
+             float(now), float(now)))
+        self._commit()
+        return bool(cur.rowcount), link_id
+
+    def schema_links_of(self, item_id: str, *, now: float | None = None,
+                        direction: str = "both",
+                        include_invalid: bool = False) -> list[dict]:
+        """Read links touching ``item_id``; time-bounded when ``now`` is given."""
+        conds: list[str] = []
+        params: list = []
+        if direction == "out":
+            conds.append("from_item_id = ?")
+            params.append(str(item_id))
+        elif direction == "in":
+            conds.append("to_item_id = ?")
+            params.append(str(item_id))
+        else:
+            conds.append("(from_item_id = ? OR to_item_id = ?)")
+            params.extend([str(item_id), str(item_id)])
+        if now is not None:
+            conds.append("(valid_from IS NULL OR valid_from <= ?)")
+            conds.append("(valid_to IS NULL OR valid_to > ?)")
+            params.extend([float(now), float(now)])
+        elif not include_invalid:
+            conds.append("valid_to IS NULL")
+        sql = "SELECT * FROM schema_links WHERE " + " AND ".join(conds)
+        sql += " ORDER BY confidence DESC, created_at ASC, id ASC"
+        rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [dict(r) for r in rows]
+
+    def expire_schema_link(self, link_id: str, at: float) -> bool:
+        cur = self._conn.execute(
+            "UPDATE schema_links SET valid_to = ? WHERE id = ? "
+            "AND (valid_to IS NULL OR valid_to > ?)",
+            (float(at), str(link_id), float(at)))
+        self._commit()
+        return bool(cur.rowcount)
+
+    def schema_unit_items(self, *, scope: str | None = None,
+                          as_of: float | None = None,
+                          include_invalid: bool = False,
+                          safe: bool = False) -> list[dict]:
+        """Read fact-level units only; this is the retrieval-side filter."""
+        conds = ["schema_unit = 1"]
+        params: list = []
+        if scope is not None:
+            conds.append("scope = ?")
+            params.append(str(scope))
+        if not include_invalid:
+            if as_of is None:
+                conds.append("valid_to IS NULL")
+            else:
+                conds.append("valid_from <= ?")
+                conds.append("(valid_to IS NULL OR valid_to > ?)")
+                params.extend([float(as_of), float(as_of)])
+        if safe:
+            conds.append("tainted = 0")
+            conds.append("negative = 0")
+        sql = "SELECT * FROM items WHERE " + " AND ".join(conds)
+        sql += " ORDER BY created_at ASC, id ASC"
+        rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [self._row(r) for r in rows]
 
     def add_ref(self, from_id: str, to_id: str, relation: str,
                 weight: float | None = None) -> None:

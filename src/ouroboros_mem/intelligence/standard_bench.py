@@ -276,8 +276,103 @@ def aggregate(results: list[dict]) -> dict:
     return {"metrics": metrics, "per_case": cases}
 
 
+def _map_cases(sample: Sample, id_map: dict[str, str], *,
+               split: str, scope: str | None) -> list[dict]:
+    cases = []
+    for case in sample.cases:
+        mapped = [id_map[g] for g in case.get("gold") or [] if g in id_map]
+        cases.append({
+            "case_id": case["case_id"], "query": case["query"],
+            "gold_evidence_ids": mapped,
+            "split": case.get("split") or split,
+            "category": case.get("category"), "gold_answer": case.get("gold_answer"),
+            "scope": scope,
+        })
+    return cases
+
+
+def _schema_evidence_map(core: MemoryCore) -> dict[str, list[str]]:
+    out = {}
+    for item in core._store.all_items():
+        if not item.get("schema_unit"):
+            continue
+        st = item.get("structured") or {}
+        source_ids = st.get("source_item_ids") or []
+        if source_ids:
+            out[str(item["id"])] = [str(x) for x in source_ids]
+    return out
+
+
+def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
+                       split: str, n_boot: int, schema_variant: str,
+                       schema_extractor, schema_linker) -> dict:
+    if schema_extractor is None:
+        raise ValueError("schema variant requires schema_extractor")
+    baseline_path = db_path + ".baseline"
+    schema_path = db_path + ".schema"
+    baseline_core = MemoryCore(baseline_path, embedder=embedder,
+                               config={"intelligence_enabled": True})
+    schema_core = MemoryCore(schema_path, embedder=embedder, config={
+        "intelligence_enabled": True,
+        "schema_units_enabled": True,
+        "schema_links_enabled": bool(schema_variant != "schema_no_links"),
+        "schema_retrieval_enabled": True,
+        "schema_link_inline": True,
+        "schema_link_candidates": 5,
+    })
+    try:
+        if schema_linker is not None:
+            schema_core.bind_intelligence(schema_linker=schema_linker)
+        baseline_cases, baseline_map = materialize(baseline_core, sample, split=split)
+        baseline_index = baseline_core.index_items(model_id=embedder.spec.model_id)
+        if baseline_index.get("error"):
+            raise RuntimeError(f"baseline index failed: {baseline_index['error']}")
+
+        schema_map: dict[str, str] = {}
+        for turn in sample.turns:
+            content = f"[{turn['id']}] {turn['text']}"
+            source = {"type": "interaction", "ref": turn["id"], "trust": 0.9,
+                      "session": turn.get("session")}
+            res = schema_core.ingest_turn(content, "", extractor=schema_extractor,
+                                          source=source, session_id=turn.get("session"),
+                                          inline=True)
+            raw_ids = res.get("raw_ids") or []
+            if raw_ids:
+                schema_map[turn["id"]] = raw_ids[0]
+        cases = _map_cases(sample, schema_map, split=split, scope=None)
+        schema_index = schema_core.index_items(model_id=embedder.spec.model_id)
+        if schema_index.get("error"):
+            raise RuntimeError(f"schema index failed: {schema_index['error']}")
+        evidence_map = _schema_evidence_map(schema_core)
+        baseline = run(baseline_core, baseline_cases, split=split, k=k)
+        experiment = run(schema_core, cases, split=split, k=k, use_hybrid_v2=True,
+                         use_schema=True, evidence_map=evidence_map)
+        gate = compare(baseline, experiment, n_boot=n_boot, seed=0)
+        return {
+            "sample_id": sample.sample_id, "n_turns": len(sample.turns),
+            "n_cases": len(cases), "indexed": int(schema_index.get("indexed") or 0),
+            "schema_variant": schema_variant,
+            "schema_units": int(len(evidence_map)),
+            "schema_links": len(schema_core.schema_links()),
+            "baseline_indexed": int(baseline_index.get("indexed") or 0),
+            "baseline": baseline, "experiment": experiment, "gate": gate,
+        }
+    finally:
+        baseline_core.close()
+        schema_core.close()
+
+
 def run_sample(sample: Sample, embedder, *, db_path: str, k: int = 5,
-               split: str = "heldout", n_boot: int = 1000) -> dict:
+               split: str = "heldout", n_boot: int = 1000,
+               schema_variant: str = "none", schema_extractor=None,
+               schema_linker=None) -> dict:
+    if schema_variant not in {"none", "schema", "schema_no_links", "schema_no_update"}:
+        raise ValueError(f"unknown schema_variant: {schema_variant}")
+    if schema_variant != "none":
+        return _run_schema_sample(
+            sample, embedder, db_path=db_path, k=k, split=split, n_boot=n_boot,
+            schema_variant=schema_variant, schema_extractor=schema_extractor,
+            schema_linker=schema_linker)
     core = MemoryCore(db_path, embedder=embedder,
                       config={"intelligence_enabled": True})
     try:
@@ -297,6 +392,7 @@ def run_sample(sample: Sample, embedder, *, db_path: str, k: int = 5,
             "n_turns": len(sample.turns),
             "n_cases": len(cases),
             "indexed": int(index_result.get("indexed") or 0),
+            "schema_variant": "none",
             "baseline": baseline,
             "experiment": experiment,
             "gate": gate,
@@ -307,7 +403,9 @@ def run_sample(sample: Sample, embedder, *, db_path: str, k: int = 5,
 
 def run_standard(dataset: str, path: str, embedder, *, limit: int | None = None,
                  k: int = 5, split: str = "heldout",
-                 n_boot: int = 1000, warmup: bool = True) -> dict:
+                 n_boot: int = 1000, warmup: bool = True,
+                 schema_variant: str = "none", schema_extractor=None,
+                 schema_linker=None) -> dict:
     samples = load_dataset(dataset, path)
     if limit is not None:
         samples = samples[:max(0, int(limit))]
@@ -323,7 +421,10 @@ def run_standard(dataset: str, path: str, embedder, *, limit: int | None = None,
             result = run_sample(
                 sample, embedder,
                 db_path=os.path.join(tmp, f"sample-{index}.db"),
-                k=k, split=split, n_boot=n_boot)
+                k=k, split=split, n_boot=n_boot,
+                schema_variant=schema_variant,
+                schema_extractor=schema_extractor,
+                schema_linker=schema_linker)
             results.append(result)
     baseline = aggregate([r["baseline"] for r in results])
     experiment = aggregate([r["experiment"] for r in results])
@@ -334,6 +435,7 @@ def run_standard(dataset: str, path: str, embedder, *, limit: int | None = None,
         "dim": int(embedder.spec.dim),
         "k": int(k),
         "split": split,
+        "schema_variant": schema_variant,
         "n_samples": len(results),
         "baseline": baseline,
         "experiment": experiment,
@@ -352,6 +454,7 @@ def render_report(result: dict) -> str:
         f"- dataset: `{result['dataset']}`",
         f"- model: `{result['model_id']}` (dim `{result['dim']}`)",
         f"- samples: `{result['n_samples']}`; k: `{result['k']}`; split: `{result['split']}`",
+        f"- schema variant: `{result.get('schema_variant', 'none')}`",
         "- answer generation: not run (retrieval-only)",
         "",
         "| metric | baseline | hybrid v2 |",

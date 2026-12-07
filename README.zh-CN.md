@@ -8,7 +8,7 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5EEAD4?style=flat-square&labelColor=0B1422)](https://www.python.org/)
 [![零运行时依赖](https://img.shields.io/badge/runtime%20deps-0-A78BFA?style=flat-square&labelColor=0B1422)](#设计不变量)
-[![测试](https://img.shields.io/badge/tests-370%20passing-34D399?style=flat-square&labelColor=0B1422)](#开发)
+[![测试](https://img.shields.io/badge/tests-399%20passing-34D399?style=flat-square&labelColor=0B1422)](#开发)
 [![CI](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml/badge.svg)](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml)
 [![许可证](https://img.shields.io/badge/license-MIT-34D399?style=flat-square&labelColor=0B1422)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio-60A5FA?style=flat-square&labelColor=0B1422)](#mcp-server)
@@ -166,7 +166,8 @@ heldout 集重新评测。见[基准报告](docs/BENCH_REPORT.md)。
 | E3 语义层 | 已实现 — opt-in 向量、抽取、实体、页面 |
 | E4 基准门 | 已实现 — heldout 适配器；默认切换被拒绝 |
 | E5 产品接口 | 已实现 — MCP CRUD、REST、导出、脱敏 |
-| E6 真实语义评测 | 已实现 — LoCoMo recall@5 +18.8；p95 门通过（1.97×）；10% 灰度中 |
+| E6 真实 embedding 基准 | 已实现 — LoCoMo recall@5 +18.8，p95 门通过（1.97×）；10% 灰度中 |
+| E6.2 Schema-Mem 机制借鉴 | 已实现 — 事实单元、可审计链接、可选检索通道、版本化更新、消融 harness；默认关闭 |
 
 暂未包含：多租户 ACL、多模态、dashboard 图页面。
 
@@ -188,7 +189,7 @@ PYTHONPATH=src python -m pytest tests -q
 ```
 
 ```text
-370 passed, 3 skipped
+399 passed, 3 skipped
 ```
 
 仓库结构：
@@ -210,7 +211,7 @@ src/ouroboros_mem/
   rest.py             loopback REST API
 integrations/embeddings/  可选 OpenAI-compatible embedder（宿主侧）
 scripts/bench_standard.py 标准 LoCoMo/LongMemEval 基准
-tests/                370 项测试
+tests/                399 项测试
 assets/               hero、architecture、social preview
 ```
 

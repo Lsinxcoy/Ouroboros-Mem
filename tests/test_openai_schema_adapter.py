@@ -1,0 +1,26 @@
+"""Host-side schema adapter tests; HTTP is stubbed, never called."""
+from ouroboros_mem.intelligence.contracts import IngestTurn, SchemaUnitView
+
+
+def test_extractor_drops_malformed_output(monkeypatch=None):
+    from integrations.schema.openai_schema import OpenAISchemaExtractor
+    adapter = OpenAISchemaExtractor(base_url="http://127.0.0.1:1", model="x")
+    adapter._chat = lambda messages: '{"not": "a list"}'
+    assert adapter.extract(IngestTurn("我住在上海", "", 1000.0)) == []
+    assert adapter.last_error
+
+
+def test_linker_returns_only_supplied_candidate_ids():
+    from integrations.schema.openai_schema import OpenAISchemaLinker
+    units = [SchemaUnitView("M-a", "Evan loses keys", ("keys",), (), None, (),
+                            ("M-raw",), "default", False)]
+    candidates = [SchemaUnitView("M-b", "Evan misplaced keys", ("keys",), (), None, (),
+                                 ("M-raw",), "default", False)]
+    adapter = OpenAISchemaLinker(base_url="http://127.0.0.1:1", model="x")
+    adapter._chat = lambda messages: (
+        '{"links":[{"from_id":"M-a","to_id":"M-b","relation":"schema_link",'
+        '"confidence":0.9,"reason":"same entity"},'
+        '{"from_id":"M-a","to_id":"M-z","relation":"schema_link",'
+        '"confidence":0.9,"reason":"unknown"}]}')
+    links = adapter.link(units, candidates)
+    assert [link.to_id for link in links] == ["M-b"]

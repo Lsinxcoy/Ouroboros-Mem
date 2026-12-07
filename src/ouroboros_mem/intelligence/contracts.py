@@ -48,6 +48,54 @@ class RelationCandidate:
 
 
 @dataclass(frozen=True)
+class Proposition:
+    content: str
+    keywords: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    predicate: str | None = None
+    arguments: tuple[str, ...] = ()
+    source_span: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class SchemaUnitView:
+    item_id: str
+    content: str
+    keywords: tuple[str, ...]
+    tags: tuple[str, ...]
+    predicate: str | None
+    arguments: tuple[str, ...]
+    source_item_ids: tuple[str, ...]
+    scope: str
+    tainted: bool
+
+
+@dataclass(frozen=True)
+class SchemaLinkCandidate:
+    from_id: str
+    to_id: str
+    relation: str = "schema_link"
+    confidence: float = 0.7
+    reason: str = ""
+    evidence: str = ""
+    source_rank: int | None = None
+    source_score: float | None = None
+
+
+@dataclass(frozen=True)
+class SchemaPatchCandidate:
+    target_id: str
+    content: str
+    keywords: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    action: str = "update"
+    confidence: float = 0.7
+    reason: str = ""
+    source_rank: int | None = None
+    source_score: float | None = None
+
+
+@dataclass(frozen=True)
 class MemoryCandidate:
     kind: str
     content: str
@@ -59,6 +107,7 @@ class MemoryCandidate:
     valid_from: float | None = None
     valid_to: float | None = None
     source_span: tuple[int, int] | None = None
+    proposition: Proposition | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +130,22 @@ class Extractor(Protocol):
     prompt_version: str
 
     def extract(self, turn: IngestTurn) -> list[MemoryCandidate]: ...
+
+
+class SchemaLinker(Protocol):
+    model_id: str
+    prompt_version: str
+
+    def link(self, units: Sequence["SchemaUnitView"],
+             candidates: Sequence["SchemaUnitView"]) -> list[SchemaLinkCandidate]: ...
+
+
+class SchemaUpdater(Protocol):
+    model_id: str
+    prompt_version: str
+
+    def update(self, units: Sequence["SchemaUnitView"],
+               candidates: Sequence["SchemaUnitView"]) -> list[SchemaPatchCandidate]: ...
 
 
 class Reranker(Protocol):

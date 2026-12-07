@@ -112,3 +112,17 @@ core.invalidate(item_id) -> dict
 - 移植测试全绿（源仓库同名测试的等价集合）。
 - MCP 协议测试：`initialize` → `tools/list` → `memory_write` → `memory_query` → `memory_stats` 全链路。
 - 冒烟：写入 → 查询命中 → 重复写入合并 → 遗忘 dry-run 不删数据。
+
+## 9. Schema-Mem 扩展（默认关闭）
+
+Schema-Mem（`arXiv:2612.03541`）只借机制，不借它的破坏性更新：
+
+- `items.schema_unit=1` 是事实单元标记；内容仍是普通 item，复用 valid time、
+  provenance、版本账本和检索。
+- `schema_links` 是独立可审计边表；`from_item_id` → `to_item_id` 的链接由宿主
+  LLM 提议，core 做 confidence/scope/cap/active 校验。
+- `schema_retrieval_enabled=False` 时 `query_hybrid_v2` 不增加 `schema` channel；
+  开启后才参与 RRF。
+- `schema_update_enabled` 只允许 versioned successor：旧条 `content` 不变，
+  `valid_to` 关闭，新条写 `supersedes` / `updates`；禁止原地 `UPDATE content`。
+- 所有 schema flag 默认 false；没有 heldout gate 不改变默认。
