@@ -1,74 +1,31 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Schema-Mem Borrowing Plan — Ouroboros Mem</title>
-<style>
-:root {
-  --bg:#070B14; --panel:#0F1A2A; --panel2:#111E31; --line:#24344B;
-  --ink:#F1F5F9; --muted:#A8B8CC; --teal:#5EEAD4; --violet:#A78BFA;
-  --amber:#FBBF24; --green:#34D399; --rose:#FB7185; --blue:#60A5FA;
-}
-* { box-sizing:border-box; }
-html { scroll-behavior:smooth; }
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Schema-Mem Borrowing Plan — Ouroboros Mem</title><style>
+:root { --bg:#070B14; --panel:#0F1A2A; --panel2:#111E31; --line:#24344B; --ink:#F1F5F9; --muted:#A8B8CC; --teal:#5EEAD4; --violet:#A78BFA; --amber:#FBBF24; --green:#34D399; --rose:#FB7185; --blue:#60A5FA; }
+* { box-sizing:border-box; } html { scroll-behavior:smooth; }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
-a { color:var(--teal); text-decoration:none; }
-a:hover { text-decoration:underline; }
+a { color:var(--teal); text-decoration:none; } a:hover { text-decoration:underline; }
 .wrap { max-width:1440px; margin:0 auto; padding:0 28px 64px; }
 header { padding:52px 0 30px; border-bottom:1px solid var(--line); }
 .kicker { color:var(--teal); letter-spacing:.16em; text-transform:uppercase; font-size:12px; font-weight:700; }
-h1 { font-size:clamp(30px, 5vw, 56px); line-height:1.08; margin:14px 0 14px; letter-spacing:-.035em; }
-h1 .dim { color:var(--violet); }
+h1 { font-size:clamp(30px,5vw,56px); line-height:1.08; margin:14px 0; letter-spacing:-.035em; } h1 .dim { color:var(--violet); }
 .sub { color:var(--muted); max-width:900px; font-size:18px; }
-.stats { display:flex; gap:12px; flex-wrap:wrap; margin:26px 0 0; }
-.stat { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 18px; min-width:150px; }
-.stat b { display:block; font-size:26px; line-height:1.1; color:var(--teal); }
-.stat span { color:var(--muted); font-size:12px; }
+.stats { display:flex; gap:12px; flex-wrap:wrap; margin:26px 0 0; } .stat { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 18px; min-width:150px; }
+.stat b { display:block; font-size:26px; line-height:1.1; color:var(--teal); } .stat span { color:var(--muted); font-size:12px; }
 .banner { margin:24px 0 0; padding:14px 18px; border:1px solid rgba(251,191,36,.35); background:rgba(251,191,36,.08); border-radius:12px; color:#FDE68A; font-size:14px; }
 .layout { display:grid; grid-template-columns:280px minmax(0,1fr); gap:34px; margin-top:34px; }
 nav { position:sticky; top:20px; align-self:start; border:1px solid var(--line); background:linear-gradient(180deg,var(--panel2),var(--panel)); border-radius:16px; padding:16px; max-height:calc(100vh - 40px); overflow:auto; }
 nav .navtitle { color:var(--muted); font-size:11px; letter-spacing:.12em; text-transform:uppercase; margin:4px 8px 10px; }
-nav a { display:block; color:var(--muted); font-size:13px; padding:7px 8px; border-radius:8px; }
-nav a.subnav { padding-left:20px; font-size:12px; color:#8499B0; }
+nav a { display:block; color:var(--muted); font-size:13px; padding:7px 8px; border-radius:8px; } nav a.subnav { padding-left:20px; font-size:12px; color:#8499B0; }
 nav a:hover { color:var(--ink); background:rgba(94,234,212,.08); text-decoration:none; }
-main { min-width:0; }
-main h2 { margin-top:44px; padding-top:18px; border-top:1px solid var(--line); font-size:28px; letter-spacing:-.02em; }
-main h3 { margin-top:30px; color:var(--teal); font-size:19px; }
-main h4 { margin-top:22px; color:var(--violet); font-size:16px; }
-p, li { color:#D5E1EF; }
-strong { color:#fff; }
+main { min-width:0; } main h2 { margin-top:44px; padding-top:18px; border-top:1px solid var(--line); font-size:28px; letter-spacing:-.02em; } main h3 { margin-top:30px; color:var(--teal); font-size:19px; } main h4 { margin-top:22px; color:var(--violet); font-size:16px; }
+p, li { color:#D5E1EF; } strong { color:#fff; }
 code { background:#0A1220; border:1px solid #203049; border-radius:6px; padding:2px 6px; color:#C7F9EE; font-size:.91em; }
-pre { background:#08111F; border:1px solid #203049; border-radius:14px; padding:18px; overflow:auto; line-height:1.55; box-shadow:0 12px 28px rgba(0,0,0,.22); }
-pre code { background:none; border:0; padding:0; color:#D9F5EE; font-size:13px; }
-table { border-collapse:collapse; width:100%; margin:18px 0; display:block; overflow:auto; }
-th, td { border:1px solid var(--line); padding:10px 12px; text-align:left; vertical-align:top; }
-th { background:#132238; color:#fff; font-weight:600; }
-td { background:#0C1726; }
+pre { background:#08111F; border:1px solid #203049; border-radius:14px; padding:18px; overflow:auto; line-height:1.55; box-shadow:0 12px 28px rgba(0,0,0,.22); } pre code { background:none; border:0; padding:0; color:#D9F5EE; font-size:13px; }
+table { border-collapse:collapse; width:100%; margin:18px 0; display:block; overflow:auto; } th, td { border:1px solid var(--line); padding:10px 12px; text-align:left; vertical-align:top; } th { background:#132238; color:#fff; font-weight:600; } td { background:#0C1726; }
 blockquote { margin:18px 0; padding:12px 18px; border-left:3px solid var(--amber); background:rgba(251,191,36,.06); color:#FDE68A; }
-hr { border:0; border-top:1px solid var(--line); margin:34px 0; }
-ul { padding-left:22px; }
-li.task { list-style:none; margin-left:-22px; }
+hr { border:0; border-top:1px solid var(--line); margin:34px 0; } ul { padding-left:22px; }
 @media (max-width:900px) { .layout { display:block; } nav { position:relative; max-height:none; margin-bottom:18px; } .wrap { padding:0 16px 42px; } h1 { font-size:34px; } }
 @media print { nav { display:none; } .layout { display:block; } body { background:#fff; color:#000; } }
-</style>
-</head>
-<body>
-<div class="wrap">
-<header>
-  <div class="kicker">Ouroboros Mem · mechanism plan · arXiv:2612.03541</div>
-  <h1>Schema-Mem <span class="dim">/</span> five mechanisms,<br>made code-level.</h1>
-  <p class="sub">把 Schema-Mem 的 fact-level schema units、跨轮链接、schema 检索通道、批处理与 LongMemEval 消融，扩展成可执行的默认关闭方案。核心不联网，历史事实不改写。</p>
-  <div class="stats">
-    <div class="stat"><b>5</b><span>mechanisms borrowed</span></div>
-    <div class="stat"><b>10</b><span>bite-sized tasks</span></div>
-    <div class="stat"><b>0</b><span>defaults changed</span></div>
-    <div class="stat"><b>0</b><span>new runtime deps</span></div>
-  </div>
-  <div class="banner"><strong>PROPOSED / NOT IMPLEMENTED.</strong> 这是设计+实施计划。未跑 Task 9 的 gate 前，不启用 flag、不声称 benchmark 结果。</div>
-</header>
-<div class="layout">
-<nav><div class="navtitle">Contents</div><a href="#global-constraints">Global Constraints</a>
+</style></head><body><div class="wrap"><header><div class="kicker">Ouroboros Mem · mechanism plan · arXiv:2612.03541</div><h1>Schema-Mem <span class="dim">/</span> five mechanisms,<br>made code-level.</h1><p class="sub">把 Schema-Mem 的 fact-level schema units、跨轮链接、schema 检索通道、批处理与 LongMemEval 消融，扩展成可执行的默认关闭方案。核心不联网，历史事实不改写。</p><div class="stats"><div class="stat"><b>5</b><span>mechanisms borrowed</span></div><div class="stat"><b>11</b><span>bite-sized tasks</span></div><div class="stat"><b>0</b><span>defaults changed</span></div><div class="stat"><b>0</b><span>new runtime deps</span></div></div><div class="banner"><strong>PROPOSED / NOT IMPLEMENTED.</strong> 这是设计+实施计划。未跑 Task 9 的 gate 前，不启用 flag、不声称 benchmark 结果。</div></header><div class="layout"><nav><div class="navtitle">Contents</div><a href="#global-constraints">Global Constraints</a>
 <a href="#review-focus">Review Focus</a>
 <a href="#file-structure">File Structure</a>
 <a href="#task-0-freeze-the-spec-and-default-off-configuration">Task 0: Freeze the spec and default-off configuration</a>
@@ -81,11 +38,11 @@ li.task { list-style:none; margin-left:-22px; }
 <a href="#task-7-versioned-schema-update-opt-in-no-destructive-rewrite">Task 7: Versioned schema update (opt-in, no destructive rewrite)</a>
 <a href="#task-8-benchmark-evidence-expansion-and-schema-variants">Task 8: Benchmark evidence expansion and schema variants</a>
 <a href="#task-9-cli-host-adapter-docs-measured-gate">Task 9: CLI, host adapter docs, measured gate</a>
+<a href="#task-10-host-schema-adapter-production-path-optional">Task 10: Host schema adapter (production path, optional)</a>
 <a href="#execution-order">Execution Order</a>
 <a href="#default-preservation-gates">Default-Preservation Gates</a>
 <a href="#risks-and-rollbacks">Risks and Rollbacks</a>
-<a href="#self-review-checklist">Self-Review Checklist</a></nav>
-<main><h1 id="schema-mem-borrowing-implementation-plan">Schema-Mem Borrowing Implementation Plan</h1>
+<a href="#self-review-checklist">Self-Review Checklist</a></nav><main><h1 id="schema-mem-borrowing-implementation-plan">Schema-Mem Borrowing Implementation Plan</h1>
 <blockquote>
 <p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
 </blockquote>
@@ -182,6 +139,16 @@ li.task { list-style:none; margin-left:-22px; }
 <td>Modify</td>
 <td><code>scripts/bench_standard.py</code></td>
 <td><code>--schema-variant</code>, <code>--schema-extractor</code> wiring</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>integrations/schema/__init__.py</code></td>
+<td>host-side schema adapter package</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>integrations/schema/openai_schema.py</code></td>
+<td>optional OpenAI-compatible extractor/linker</td>
 </tr>
 <tr>
 <td>Modify</td>
@@ -681,8 +648,10 @@ def core(tmp_path):
                               &quot;jobs_enabled&quot;: True})
 
 def test_link_job_enqueued_once_per_turn(core):
+    core.bind_intelligence(schema_linker=FakeSchemaLinker())
     provider = MemoryProvider(core, extractor=FakeSchemaExtractor())
     provider.sync_turn(&quot;我住在上海&quot;, &quot;记住&quot;)
+    core.jobs_pump(budget_ms=500, max_jobs=1)  # run extract; enqueue link
     jobs = core._store._conn.execute(
         &quot;SELECT * FROM jobs WHERE kind='schema_link_turn'&quot;).fetchall()
     assert len(jobs) == 1
@@ -1067,9 +1036,64 @@ Expected: pass; the exact passed count is whatever pytest prints. Do not hardcod
 git commit -m &quot;feat(bench): expose schema variants and document rollout&quot;
 </code></pre>
 <hr />
+<h2 id="task-10-host-schema-adapter-production-path-optional">Task 10: Host schema adapter (production path, optional)</h2>
+<p><strong>Files:</strong>
+- Create: <code>integrations/schema/__init__.py</code>
+- Create: <code>integrations/schema/openai_schema.py</code>
+- Test: <code>tests/test_openai_schema_adapter.py</code>
+- Modify: <code>scripts/bench_standard.py</code> (load <code>--schema-extractor</code> / <code>--schema-linker</code> by dotted path)</p>
+<p><strong>Interfaces:</strong>
+- Produces <code>OpenAISchemaExtractor</code> (<code>model_id</code>, <code>prompt_version</code>, <code>from_env()</code>, <code>extract(turn)</code>) and <code>OpenAISchemaLinker</code> (<code>link(units, candidates)</code>), both OpenAI-compatible HTTP adapters using stdlib <code>urllib</code>.
+- Consumes Task 1 contracts and Task 5 protocol; never imported by <code>src/ouroboros_mem</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing adapter tests</strong></li>
+</ul>
+<pre><code class="language-python">def test_extractor_rejects_malformed_model_output(monkeypatch):
+    adapter = OpenAISchemaExtractor(base_url=&quot;http://127.0.0.1:1&quot;, model=&quot;x&quot;,
+                                    api_key=&quot;&quot;)
+    monkeypatch.setattr(adapter, &quot;_chat&quot;, lambda messages: '{&quot;not&quot;: &quot;a list&quot;}')
+    assert adapter.extract(IngestTurn(&quot;我住在上海&quot;, &quot;&quot;, 1000.0)) == []
+    assert adapter.last_error
+
+def test_linker_only_returns_candidate_ids():
+    ...
+    links = adapter.link(units, candidates)
+    assert all(link.to_id in {c.item_id for c in candidates} for link in links)
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_openai_schema_adapter.py -q</code>
+Expected: FAIL with import errors.</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement the adapter</strong></li>
+</ul>
+<p>Exact env keys:</p>
+<pre><code class="language-text">OURO_SCHEMA_BASE_URL   default http://127.0.0.1:11434/v1
+OURO_SCHEMA_MODEL      required
+OURO_SCHEMA_API_KEY    optional
+OURO_SCHEMA_PROMPT_VERSION default schema-v1
+</code></pre>
+<p><code>OpenAISchemaExtractor.extract(turn)</code> sends the Appendix-G-style proposition prompt, parses JSON, and returns <code>MemoryCandidate</code> objects with <code>Proposition</code>; malformed rows are dropped with <code>last_error</code>, never invented. <code>OpenAISchemaLinker.link(units, candidates)</code> sends a batched verification prompt and returns only <code>SchemaLinkCandidate</code>s whose <code>to_id</code> is in the supplied candidate set.</p>
+<ul>
+<li>[ ] <strong>Step 4: Wire CLI dotted path</strong></li>
+</ul>
+<p><code>--schema-extractor module:Class</code> and <code>--schema-linker module:Class</code> import only when a schema variant is requested; a bad import raises a clear CLI error. The adapter is host-side, so <code>test_core_has_no_llm_or_network_imports</code> stays green.</p>
+<ul>
+<li>[ ] <strong>Step 5: Run adapter + contract tests</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_openai_schema_adapter.py tests/test_semantic_contracts.py -q</code>
+Expected: pass; no network call in unit tests (stub <code>_chat</code>).</p>
+<ul>
+<li>[ ] <strong>Step 6: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add integrations/schema scripts/bench_standard.py tests/test_openai_schema_adapter.py
+git commit -m &quot;feat(schema): add optional host-side openai-compatible adapter&quot;
+</code></pre>
+<hr />
 <h2 id="execution-order">Execution Order</h2>
 <ol>
-<li>Task 1 (contracts) → Task 2 (persistence) → Task 3 (link store) → Task 4 (link API) → Task 5 (batch job) → Task 6 (retrieval) → Task 7 (update) → Task 8 (bench) → Task 9 (CLI/docs).</li>
+<li>Task 1 (contracts) → Task 2 (persistence) → Task 3 (link store) → Task 4 (link API) → Task 5 (batch job) → Task 6 (retrieval) → Task 7 (update) → Task 8 (bench) → Task 9 (CLI/docs) → Task 10 (optional host adapter).</li>
 <li>Tasks 2/3 can be developed in parallel after Task 1; Task 5 depends on 3/4; Task 6 depends on 2/3.</li>
 <li>Every task ends with its own test command and commit; do not batch tasks.</li>
 </ol>
@@ -1140,8 +1164,4 @@ git commit -m &quot;feat(bench): expose schema variants and document rollout&quo
 <li>[ ] No task uses <code>UPDATE items SET content=...</code> for schema updates.</li>
 <li>[ ] Benchmark tests prove raw→schema evidence expansion.</li>
 <li>[ ] The final plan does not hardcode unmeasured benchmark numbers.</li>
-</ul></main>
-</div>
-</div>
-</body>
-</html>
+</ul></main></div></div></body></html>

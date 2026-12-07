@@ -47,6 +47,8 @@
 | Modify | `src/ouroboros_mem/intelligence/bench.py` | evidence-map recall, `use_schema` option |
 | Modify | `src/ouroboros_mem/intelligence/standard_bench.py` | schema materialization, variant runner |
 | Modify | `scripts/bench_standard.py` | `--schema-variant`, `--schema-extractor` wiring |
+| Create | `integrations/schema/__init__.py` | host-side schema adapter package |
+| Create | `integrations/schema/openai_schema.py` | optional OpenAI-compatible extractor/linker |
 | Modify | `tests/test_defaults_unchanged.py` | additive schema assertions |
 | Create | `tests/test_schema_units.py` | contract + persistence tests |
 | Create | `tests/test_schema_links.py` | link validation + Store tests |
@@ -582,8 +584,10 @@ def core(tmp_path):
                               "jobs_enabled": True})
 
 def test_link_job_enqueued_once_per_turn(core):
+    core.bind_intelligence(schema_linker=FakeSchemaLinker())
     provider = MemoryProvider(core, extractor=FakeSchemaExtractor())
     provider.sync_turn("我住在上海", "记住")
+    core.jobs_pump(budget_ms=500, max_jobs=1)  # run extract; enqueue link
     jobs = core._store._conn.execute(
         "SELECT * FROM jobs WHERE kind='schema_link_turn'").fetchall()
     assert len(jobs) == 1
@@ -1017,9 +1021,73 @@ git commit -m "feat(bench): expose schema variants and document rollout"
 
 ---
 
+## Task 10: Host schema adapter (production path, optional)
+
+**Files:**
+- Create: `integrations/schema/__init__.py`
+- Create: `integrations/schema/openai_schema.py`
+- Test: `tests/test_openai_schema_adapter.py`
+- Modify: `scripts/bench_standard.py` (load `--schema-extractor` / `--schema-linker` by dotted path)
+
+**Interfaces:**
+- Produces `OpenAISchemaExtractor` (`model_id`, `prompt_version`, `from_env()`, `extract(turn)`) and `OpenAISchemaLinker` (`link(units, candidates)`), both OpenAI-compatible HTTP adapters using stdlib `urllib`.
+- Consumes Task 1 contracts and Task 5 protocol; never imported by `src/ouroboros_mem`.
+
+- [ ] **Step 1: Write failing adapter tests**
+
+```python
+def test_extractor_rejects_malformed_model_output(monkeypatch):
+    adapter = OpenAISchemaExtractor(base_url="http://127.0.0.1:1", model="x",
+                                    api_key="")
+    monkeypatch.setattr(adapter, "_chat", lambda messages: '{"not": "a list"}')
+    assert adapter.extract(IngestTurn("我住在上海", "", 1000.0)) == []
+    assert adapter.last_error
+
+def test_linker_only_returns_candidate_ids():
+    ...
+    links = adapter.link(units, candidates)
+    assert all(link.to_id in {c.item_id for c in candidates} for link in links)
+```
+
+- [ ] **Step 2: Run to verify failure**
+
+Run: `PYTHONPATH="src;." python -m pytest tests/test_openai_schema_adapter.py -q`
+Expected: FAIL with import errors.
+
+- [ ] **Step 3: Implement the adapter**
+
+Exact env keys:
+
+```text
+OURO_SCHEMA_BASE_URL   default http://127.0.0.1:11434/v1
+OURO_SCHEMA_MODEL      required
+OURO_SCHEMA_API_KEY    optional
+OURO_SCHEMA_PROMPT_VERSION default schema-v1
+```
+
+`OpenAISchemaExtractor.extract(turn)` sends the Appendix-G-style proposition prompt, parses JSON, and returns `MemoryCandidate` objects with `Proposition`; malformed rows are dropped with `last_error`, never invented. `OpenAISchemaLinker.link(units, candidates)` sends a batched verification prompt and returns only `SchemaLinkCandidate`s whose `to_id` is in the supplied candidate set.
+
+- [ ] **Step 4: Wire CLI dotted path**
+
+`--schema-extractor module:Class` and `--schema-linker module:Class` import only when a schema variant is requested; a bad import raises a clear CLI error. The adapter is host-side, so `test_core_has_no_llm_or_network_imports` stays green.
+
+- [ ] **Step 5: Run adapter + contract tests**
+
+Run: `PYTHONPATH="src;." python -m pytest tests/test_openai_schema_adapter.py tests/test_semantic_contracts.py -q`
+Expected: pass; no network call in unit tests (stub `_chat`).
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add integrations/schema scripts/bench_standard.py tests/test_openai_schema_adapter.py
+git commit -m "feat(schema): add optional host-side openai-compatible adapter"
+```
+
+---
+
 ## Execution Order
 
-1. Task 1 (contracts) → Task 2 (persistence) → Task 3 (link store) → Task 4 (link API) → Task 5 (batch job) → Task 6 (retrieval) → Task 7 (update) → Task 8 (bench) → Task 9 (CLI/docs).
+1. Task 1 (contracts) → Task 2 (persistence) → Task 3 (link store) → Task 4 (link API) → Task 5 (batch job) → Task 6 (retrieval) → Task 7 (update) → Task 8 (bench) → Task 9 (CLI/docs) → Task 10 (optional host adapter).
 2. Tasks 2/3 can be developed in parallel after Task 1; Task 5 depends on 3/4; Task 6 depends on 2/3.
 3. Every task ends with its own test command and commit; do not batch tasks.
 
