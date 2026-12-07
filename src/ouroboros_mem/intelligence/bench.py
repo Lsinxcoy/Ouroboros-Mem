@@ -84,18 +84,20 @@ def run(core, cases: list[dict], *, mode: str = "query",
     per_case, latencies = [], []
     for case in rows:
         t0 = time.perf_counter()
+        safe = bool(case.get("safe", False))
         if use_hybrid_v2:
             hits = core.query_hybrid_v2(
                 str(case["query"]), k=k, as_of=case.get("as_of"),
-                scope=case.get("scope"))
+                scope=case.get("scope"), safe=safe, record_event=False)
         else:
             hits = core.query(str(case["query"]), k=k, as_of=case.get("as_of"),
-                              scope=case.get("scope"), track=False,
+                              scope=case.get("scope"), safe=safe, track=False,
                               record_event=False)
         latencies.append((time.perf_counter() - t0) * 1000.0)
         gold = set(case.get("gold_evidence_ids") or [])
         m = _case_metrics(hits, gold, k)
         m.update({"case_id": case["case_id"], "n_hits": len(hits),
+                  "latency_ms": round(latencies[-1], 3),
                   "context_chars": sum(len(h["item"].get("content") or "")
                                        for h in hits)})
         per_case.append(m)

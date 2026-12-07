@@ -53,7 +53,12 @@ def test_report_reproducible(mem, src_ok):
              for i, iid in enumerate(ids)]
     a = run(mem, cases, split="heldout")
     b = run(mem, cases, split="heldout")
-    assert a["per_case"] == b["per_case"]
+    # latency is measured, not deterministic; compare all stable fields.
+    stable_a = [{k: v for k, v in row.items() if k != "latency_ms"}
+                for row in a["per_case"]]
+    stable_b = [{k: v for k, v in row.items() if k != "latency_ms"}
+                for row in b["per_case"]]
+    assert stable_a == stable_b
     assert a["metrics"]["recall_at_5"] == b["metrics"]["recall_at_5"]
 
 

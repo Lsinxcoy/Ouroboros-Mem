@@ -1715,6 +1715,7 @@ class MemoryCore:
     def query_hybrid_v2(self, q: str, k: int = 8, *, as_of: float | None = None,
                         scope: str | None = None, safe: bool = True,
                         weights: dict | None = None, rerank: bool = False,
+                        record_event: bool = True,
                         return_meta: bool = False):
         """Lexical + vector + structured + entity graph, fused with RRF.
 
@@ -1830,8 +1831,9 @@ class MemoryCore:
             except Exception:
                 pass
         out = out[:int(k)]
-        rid = self._record_event(q, k, out, "hybrid_v2", scope=scope,
-                                 route_stats={"weights": w, "channels": channels})
+        rid = (self._record_event(q, k, out, "hybrid_v2", scope=scope,
+                                  route_stats={"weights": w, "channels": channels})
+               if record_event else None)
         if return_meta:
             return {"hits": out, "recall_id": rid, "channels": channels,
                     "weights": w}

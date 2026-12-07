@@ -8,7 +8,7 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5EEAD4?style=flat-square&labelColor=0B1422)](https://www.python.org/)
 [![零运行时依赖](https://img.shields.io/badge/runtime%20deps-0-A78BFA?style=flat-square&labelColor=0B1422)](#设计不变量)
-[![测试](https://img.shields.io/badge/tests-355%20passing-34D399?style=flat-square&labelColor=0B1422)](#开发)
+[![测试](https://img.shields.io/badge/tests-368%20passing-34D399?style=flat-square&labelColor=0B1422)](#开发)
 [![MCP](https://img.shields.io/badge/MCP-stdio-60A5FA?style=flat-square&labelColor=0B1422)](#mcp-server)
 [![SQLite](https://img.shields.io/badge/storage-SQLite-FBBF24?style=flat-square&labelColor=0B1422)](#架构)
 
@@ -164,6 +164,7 @@ heldout 集重新评测。见[基准报告](docs/BENCH_REPORT.md)。
 | E3 语义层 | 已实现 — opt-in 向量、抽取、实体、页面 |
 | E4 基准门 | 已实现 — heldout 适配器；默认切换被拒绝 |
 | E5 产品接口 | 已实现 — MCP CRUD、REST、导出、脱敏 |
+| E6 真实语义评测 | 已实现 — LoCoMo recall@5 +18.8；延迟门未通过；hybrid 仍为 opt-in |
 
 暂未包含：多租户 ACL、多模态、dashboard 图页面。
 
@@ -172,6 +173,8 @@ heldout 集重新评测。见[基准报告](docs/BENCH_REPORT.md)。
 - [设计](docs/DESIGN.md)
 - [语义层架构](docs/MEMORY_INTELLIGENCE_ARCHITECTURE.md)
 - [基准报告](docs/BENCH_REPORT.md)
+- [E6 真实语义评测设计](docs/E6_REAL_EMBEDDING_BENCH.md)
+- [E6 真实评测结果](docs/E6_RESULTS.md)
 - [Hermes provider runbook](docs/HERMES_MEMORY_PROVIDER_RUNBOOK.md)
 - [边界方案](docs/BOUNDARY_PAPER_SOLUTIONS.md)
 - [强化路线图](docs/ENHANCEMENT_ROADMAP.md)
@@ -183,7 +186,7 @@ PYTHONPATH=src python -m pytest tests -q
 ```
 
 ```text
-355 passed, 3 skipped
+368 passed, 3 skipped
 ```
 
 仓库结构：
@@ -203,7 +206,9 @@ src/ouroboros_mem/
   recall/             16 种召回模式
   mcp_server.py       MCP stdio server
   rest.py             loopback REST API
-tests/                355 项测试
+integrations/embeddings/  可选 OpenAI-compatible embedder（宿主侧）
+scripts/bench_standard.py 标准 LoCoMo/LongMemEval 基准
+tests/                368 项测试
 assets/               hero、architecture、social preview
 ```
 

@@ -8,7 +8,7 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5EEAD4?style=flat-square&labelColor=0B1422)](https://www.python.org/)
 [![Zero runtime dependencies](https://img.shields.io/badge/runtime%20deps-0-A78BFA?style=flat-square&labelColor=0B1422)](#design-invariants)
-[![Tests](https://img.shields.io/badge/tests-355%20passing-34D399?style=flat-square&labelColor=0B1422)](#development)
+[![Tests](https://img.shields.io/badge/tests-368%20passing-34D399?style=flat-square&labelColor=0B1422)](#development)
 [![MCP](https://img.shields.io/badge/MCP-stdio-60A5FA?style=flat-square&labelColor=0B1422)](#mcp-server)
 [![SQLite](https://img.shields.io/badge/storage-SQLite-FBBF24?style=flat-square&labelColor=0B1422)](#architecture)
 
@@ -175,6 +175,7 @@ heldout set is required before the default changes. See
 | E3 semantic line | implemented — opt-in vectors, extraction, entities, pages |
 | E4 benchmark gate | implemented — heldout adapter; default switch rejected |
 | E5 product surface | implemented — MCP CRUD, REST, export, redaction |
+| E6 real embedding benchmark | implemented — +18.8 recall@5 on LoCoMo; latency gate failed; hybrid remains opt-in |
 
 Not included yet: multi-tenant ACL, multimodal artifacts, graph page in the
 dashboard.
@@ -184,6 +185,8 @@ dashboard.
 - [Design](docs/DESIGN.md)
 - [Semantic layer architecture](docs/MEMORY_INTELLIGENCE_ARCHITECTURE.md)
 - [Benchmark report](docs/BENCH_REPORT.md)
+- [E6 real embedding benchmark](docs/E6_REAL_EMBEDDING_BENCH.md)
+- [E6 results](docs/E6_RESULTS.md)
 - [Hermes provider runbook](docs/HERMES_MEMORY_PROVIDER_RUNBOOK.md)
 - [Boundary solutions](docs/BOUNDARY_PAPER_SOLUTIONS.md)
 - [Enhancement roadmap](docs/ENHANCEMENT_ROADMAP.md)
@@ -195,7 +198,7 @@ PYTHONPATH=src python -m pytest tests -q
 ```
 
 ```text
-355 passed, 3 skipped
+368 passed, 3 skipped
 ```
 
 Repository layout:
@@ -215,7 +218,9 @@ src/ouroboros_mem/
   recall/             16 recall modes
   mcp_server.py       MCP stdio server
   rest.py             loopback REST API
-tests/                355 tests
+integrations/embeddings/  optional OpenAI-compatible embedder (host-side)
+scripts/bench_standard.py standard LoCoMo/LongMemEval benchmark
+tests/                368 tests
 assets/               hero, architecture, social preview
 ```
 
