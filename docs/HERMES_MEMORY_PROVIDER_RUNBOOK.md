@@ -131,3 +131,29 @@ $HERMES_HOME/hermes-agent/venv/Scripts/python.exe \
 - `db`: 主库、WAL、SHM 字节数与 `items` 行数
 
 推荐观察窗口至少 7 天；同时记录 `db.rows` 和 `db.bytes` 的趋势，而不只看单次值。
+
+## 9. 可选：hybrid 灰度
+
+E6.1 在 LoCoMo 上通过门禁（recall@5 +18.8，p95 ~1.97×），但生产默认仍应是
+lexical。启用前先在目标宿主配置真实 embedder，并从低比例开始：
+
+```yaml
+memory:
+  ouroboros:
+    use_hybrid_v2: true
+    hybrid_sample_rate: 0.1   # 10% 查询走 hybrid，其余 lexical
+    embed_base_url: http://127.0.0.1:11434/v1
+    embed_model: all-minilm
+    embed_dim: 384
+```
+
+也可用环境变量覆盖：`OURO_MEM_USE_HYBRID_V2`、`OURO_MEM_HYBRID_SAMPLE_RATE`、
+`OURO_MEM_EMBED_BASE_URL`、`OURO_MEM_EMBED_MODEL`、`OURO_MEM_EMBED_DIM`、
+`OURO_MEM_EMBED_API_KEY`。
+
+- 插件启动时会把已有条目建入向量索引；后续 `sync_turn` / memory_write 只增量索引新条目。
+- embedding 失败时 vector channel 被跳过，lexical 始终兜底。
+- `provider_observability.py` 的 `prefetch.by_mode` 分别给出 `lexical` 与 `hybrid_v2`
+  的命中率和 p95；至少跑 7 天再决定是否提高比例或切默认。
+- 回滚：把 `use_hybrid_v2` 设为 `false`（或 `hybrid_sample_rate: 0`），重启 gateway；
+  不需要删除 `item_vectors`。

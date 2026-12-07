@@ -9,7 +9,14 @@ import os
 import shutil
 from pathlib import Path
 
-_FILES = ("__init__.py", "plugin.yaml", "config_schema.py")
+_FILES = {
+    "__init__.py": "__init__.py",
+    "plugin.yaml": "plugin.yaml",
+    "config_schema.py": "config_schema.py",
+    # Host adapter is copied into the plugin dir so the installed plugin does
+    # not depend on the repository root being importable.
+    "openai_embedder.py": "../embeddings/openai_embedder.py",
+}
 
 
 def _sha(path: Path) -> str:
@@ -21,8 +28,8 @@ def sync_hermes_provider(src: Path, dest: Path, *, check: bool = False) -> dict:
     dest = Path(dest)
     missing: list[str] = []
     changed: list[str] = []
-    for name in _FILES:
-        source = src / name
+    for name, relative in _FILES.items():
+        source = src / relative
         target = dest / name
         if not source.exists():
             continue
@@ -42,8 +49,8 @@ def sync_hermes_provider(src: Path, dest: Path, *, check: bool = False) -> dict:
                 "details": details, "dest": str(dest)}
 
     dest.mkdir(parents=True, exist_ok=True)
-    for name in _FILES:
-        source = src / name
+    for name, relative in _FILES.items():
+        source = src / relative
         if source.exists():
             shutil.copy2(source, dest / name)
     return {"clean": True, "missing": [], "changed": [], "details": [],

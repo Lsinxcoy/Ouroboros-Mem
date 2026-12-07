@@ -17,6 +17,47 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
+def _as_bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"1", "true", "yes", "on"}:
+            return True
+        if text in {"0", "false", "no", "off", ""}:
+            return False
+    return bool(default)
+
+
+def _load_plugin_config(hermes_home=None) -> dict:
+    """Read ``memory.ouroboros`` from the Hermes config; env can override it."""
+    previous = os.environ.get("HERMES_HOME")
+    if hermes_home is not None:
+        os.environ["HERMES_HOME"] = str(hermes_home)
+    try:
+        from hermes_cli.config import load_config
+        memory = load_config().get("memory", {})
+        block = memory.get("ouroboros", {}) if isinstance(memory, dict) else {}
+        return dict(block) if isinstance(block, dict) else {}
+    except Exception:
+        return {}
+    finally:
+        if hermes_home is not None:
+            if previous is None:
+                os.environ.pop("HERMES_HOME", None)
+            else:
+                os.environ["HERMES_HOME"] = previous
+
+
+def _cfg(config: dict, key: str, env_key: str, default=None):
+    value = os.environ.get(env_key)
+    if value is not None and str(value).strip() != "":
+        return value
+    return config.get(key, default)
+
+
 class OuroborosMemoryProvider:
     """Hermes MemoryProvider implementation for Ouroboros Mem."""
 
@@ -36,6 +77,16 @@ class OuroborosMemoryProvider:
             or os.environ.get("HERMES_HOME")
             or "~/.hermes"
         ).expanduser()
+        config = _load_plugin_config(self._home)
+        self._use_hybrid_v2 = _as_bool(
+            _cfg(config, "use_hybrid_v2", "OURO_MEM_USE_HYBRID_V2", False))
+        try:
+            self._hybrid_sample_rate = float(
+                _cfg(config, "hybrid_sample_rate",
+                     "OURO_MEM_HYBRID_SAMPLE_RATE", 1.0) or 1.0)
+        except (TypeError, ValueError):
+            self._hybrid_sample_rate = 1.0
+        self._hybrid_sample_rate = max(0.0, min(1.0, self._hybrid_sample_rate))
         db_override = os.environ.get("OURO_MEM_DB", "").strip()
         self._db_path = (
             Path(db_override).expanduser()
@@ -43,7 +94,12 @@ class OuroborosMemoryProvider:
             else self._home / "memories" / "ouroboros_mem.db"
         )
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._core = MemoryCore(str(self._db_path))
+        self._embedder = (self._build_embedder(config)
+                          if self._use_hybrid_v2 else None)
+        self._core = MemoryCore(
+            str(self._db_path), embedder=self._embedder,
+            config={"intelligence_enabled": bool(self._use_hybrid_v2)},
+        )
         self._primary = str(kwargs.get("agent_context") or "primary") == "primary"
         self._user_char_limit = int(
             os.environ.get("OURO_MEM_USER_CHAR_LIMIT", "1375")
@@ -59,6 +115,57 @@ class OuroborosMemoryProvider:
             self._metrics_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError:
             self._metrics_path = None
+        if self._use_hybrid_v2 and self._embedder is not None:
+            self._index_ids(None)
+
+    def _build_embedder(self, config: dict):
+        """Build the optional host-side adapter; failures are fail-open."""
+        model = str(_cfg(config, "embed_model", "OURO_MEM_EMBED_MODEL", "") or "").strip()
+        if not model:
+            logger.debug("ouroboros hybrid requested but embed_model is empty")
+            return None
+        try:
+            try:
+                from .openai_embedder import OpenAIEmbedder
+            except ImportError:
+                from integrations.embeddings import OpenAIEmbedder
+            return OpenAIEmbedder(
+                base_url=str(_cfg(config, "embed_base_url",
+                                  "OURO_MEM_EMBED_BASE_URL",
+                                  "http://127.0.0.1:11434/v1")),
+                model=model,
+                dim=int(_cfg(config, "embed_dim", "OURO_MEM_EMBED_DIM", 384) or 384),
+                api_key=str(_cfg(config, "embed_api_key",
+                                 "OURO_MEM_EMBED_API_KEY", "") or "") or None,
+                timeout=float(_cfg(config, "embed_timeout",
+                                   "OURO_MEM_EMBED_TIMEOUT", 30) or 30),
+                batch_size=int(_cfg(config, "embed_batch_size",
+                                    "OURO_MEM_EMBED_BATCH_SIZE", 32) or 32),
+            )
+        except Exception as exc:  # noqa: BLE001 — optional adapter must not break init
+            logger.debug("ouroboros embedder unavailable: %s", exc)
+            return None
+
+    def _index_ids(self, item_ids=None) -> None:
+        """Index new/changed items when hybrid is enabled; never raise."""
+        embedder = getattr(self, "_embedder", None)
+        core = getattr(self, "_core", None)
+        if not getattr(self, "_use_hybrid_v2", False) or embedder is None or core is None:
+            return
+        try:
+            result = core.index_items(
+                item_ids=item_ids,
+                model_id=embedder.spec.model_id,
+            )
+            if result.get("error"):
+                logger.debug("ouroboros index failed: %s", result["error"])
+            self._record("index", status="ok" if not result.get("error") else "error",
+                         indexed=int(result.get("indexed") or 0),
+                         error_type=("" if not result.get("error")
+                                     else "IndexError"))
+        except Exception as exc:  # noqa: BLE001 — indexing is best-effort
+            logger.debug("ouroboros index exception: %s", exc)
+
 
     def _fingerprint(self, value) -> str:
         raw = str(value or "").encode("utf-8", "replace")
@@ -181,6 +288,8 @@ class OuroborosMemoryProvider:
                     scope=args.get("scope"),
                     memory_type=args.get("memory_type"),
                 )
+                if result.get("id"):
+                    self._index_ids([result["id"]])
                 return json.dumps(result, ensure_ascii=False, default=str)
             if tool_name == "ouro_memory_forget":
                 memory_id = str(args.get("memory_id") or "")
@@ -201,6 +310,20 @@ class OuroborosMemoryProvider:
                 {"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False
             )
         return json.dumps({"error": f"unknown tool: {tool_name}"}, ensure_ascii=False)
+
+    def _should_hybrid(self, query: str) -> bool:
+        if not (getattr(self, "_use_hybrid_v2", False)
+                and getattr(self, "_embedder", None) is not None):
+            return False
+        rate = float(getattr(self, "_hybrid_sample_rate", 1.0))
+        if rate >= 1.0:
+            return True
+        if rate <= 0.0:
+            return False
+        # Deterministic sampling: the same query goes to the same arm for the
+        # life of the process (hash() is salted, sha256 is not).
+        bucket = int(self._fingerprint(query), 16) % 10000
+        return bucket < int(rate * 10000)
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         core = getattr(self, "_core", None)
@@ -227,15 +350,31 @@ class OuroborosMemoryProvider:
                 return ""
         except Exception:
             pass
+        recall_id = None
+        mode = "lexical"
         try:
-            result = core.recall(q, k=5, mode="by_query")
-            hits = list(result.hits or [])
+            if self._should_hybrid(q):
+                mode = "hybrid_v2"
+                result = core.query_hybrid_v2(
+                    q, k=5, safe=True, return_meta=True)
+                hits = list(result.get("hits") or [])
+                recall_id = result.get("recall_id")
+            else:
+                result = core.recall(q, k=5, mode="by_query")
+                hits = list(result.hits or [])
+                recall_id = (result.meta or {}).get("recall_id")
+            if recall_id:
+                core.attribute_recall(
+                    recall_id,
+                    [h.get("item", {}).get("id") for h in hits
+                     if isinstance(h, dict) and h.get("item")],
+                )
         except Exception as exc:  # noqa: BLE001 — fail-open is the provider contract
             logger.debug("ouroboros prefetch failed: %s", exc)
             self._last_recall_count = None
             self._record(
                 "prefetch", status="error", fail_open=True,
-                error_type=type(exc).__name__, hits=0, injected_chars=0,
+                mode=mode, error_type=type(exc).__name__, hits=0, injected_chars=0,
                 latency_ms=round((time.perf_counter() - started) * 1000, 2),
             )
             return ""
@@ -253,6 +392,7 @@ class OuroborosMemoryProvider:
         self._record(
             "prefetch",
             status="hit" if hits else "empty",
+            mode=mode,
             hits=len(hits),
             injected_chars=len(injected),
             latency_ms=round((time.perf_counter() - started) * 1000, 2),
@@ -284,6 +424,7 @@ class OuroborosMemoryProvider:
             return
         session = str(session_id or self._session_id or "")
         written = 0
+        written_ids = []
         failed = 0
         chars = 0
         roles = []
@@ -295,7 +436,7 @@ class OuroborosMemoryProvider:
             chars += len(text)
             source_type = "interaction" if role == "user" else "model"
             try:
-                core.write(
+                result = core.write(
                     "episodic",
                     text,
                     source={
@@ -307,9 +448,13 @@ class OuroborosMemoryProvider:
                     structured={"session": session, "role": role},
                 )
                 written += 1
+                if result.get("id"):
+                    written_ids.append(result["id"])
             except Exception as exc:  # noqa: BLE001 — turn writes must not break Hermes
                 failed += 1
                 logger.debug("ouroboros sync_turn write failed: %s", exc)
+        if written_ids:
+            self._index_ids(written_ids)
         self._record(
             "sync_turn",
             status="ok" if not failed else "partial",
@@ -356,10 +501,12 @@ class OuroborosMemoryProvider:
                             invalidated += 1
                         else:
                             logger.debug("ouroboros replace old content not found")
-                core.write(
+                result = core.write(
                     "semantic", str(content or ""), source=source,
                     scope=scope, structured=structured,
                 )
+                if result.get("id"):
+                    self._index_ids([result["id"]])
             elif action == "remove":
                 previous = str((metadata or {}).get("previous_content") or content or "")
                 if previous:
@@ -414,13 +561,15 @@ class OuroborosMemoryProvider:
             return
         text = f"委派任务：{str(task or '')[:500]}\n结果：{str(result or '')[:1000]}"
         try:
-            core.write(
+            write_result = core.write(
                 "episodic", text,
                 source={"type": "model", "trust": 0.8,
                         "session": child_session_id or self._session_id,
                         "tool": "hermes_delegation"},
                 structured={"role": "delegation", "child_session_id": child_session_id},
             )
+            if write_result.get("id"):
+                self._index_ids([write_result["id"]])
         except Exception as exc:  # noqa: BLE001
             logger.debug("ouroboros on_delegation failed: %s", exc)
 

@@ -99,6 +99,22 @@ def summarize(metrics_path: str | Path, db_path: str | Path, days: float | None 
     sync_failed = sum(int(e.get("failed") or 0) for e in sync)
     sync_chars = sum(int(e.get("chars") or 0) for e in sync)
 
+    by_mode = {}
+    for mode in sorted({str(e.get("mode") or "unknown") for e in prefetch}):
+        subset = [e for e in prefetch if str(e.get("mode") or "unknown") == mode]
+        mode_latency = [float(e["latency_ms"]) for e in subset
+                        if isinstance(e.get("latency_ms"), (int, float))]
+        mode_hit = sum(1 for e in subset if e.get("status") == "hit")
+        mode_empty = sum(1 for e in subset if e.get("status") == "empty")
+        by_mode[mode] = {
+            "count": len(subset),
+            "hit": mode_hit,
+            "empty": mode_empty,
+            "hit_rate": round(mode_hit / (mode_hit + mode_empty), 4)
+            if (mode_hit + mode_empty) else None,
+            "latency_ms_p95": _p95(mode_latency),
+        }
+
     return {
         "window_days": days,
         "events": len(events),
@@ -116,6 +132,7 @@ def summarize(metrics_path: str | Path, db_path: str | Path, days: float | None 
             "avg_injected_chars": round(mean([int(e.get("injected_chars") or 0) for e in prefetch]), 2) if prefetch else 0,
             "latency_ms_p50": round(sorted(latency)[len(latency) // 2], 2) if latency else None,
             "latency_ms_p95": _p95(latency),
+            "by_mode": by_mode,
         },
         "sync_turn": {
             "count": len(sync),
