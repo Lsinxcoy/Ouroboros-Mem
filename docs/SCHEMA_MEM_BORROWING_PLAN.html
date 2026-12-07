@@ -1,0 +1,1147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schema-Mem Borrowing Plan — Ouroboros Mem</title>
+<style>
+:root {
+  --bg:#070B14; --panel:#0F1A2A; --panel2:#111E31; --line:#24344B;
+  --ink:#F1F5F9; --muted:#A8B8CC; --teal:#5EEAD4; --violet:#A78BFA;
+  --amber:#FBBF24; --green:#34D399; --rose:#FB7185; --blue:#60A5FA;
+}
+* { box-sizing:border-box; }
+html { scroll-behavior:smooth; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+a { color:var(--teal); text-decoration:none; }
+a:hover { text-decoration:underline; }
+.wrap { max-width:1440px; margin:0 auto; padding:0 28px 64px; }
+header { padding:52px 0 30px; border-bottom:1px solid var(--line); }
+.kicker { color:var(--teal); letter-spacing:.16em; text-transform:uppercase; font-size:12px; font-weight:700; }
+h1 { font-size:clamp(30px, 5vw, 56px); line-height:1.08; margin:14px 0 14px; letter-spacing:-.035em; }
+h1 .dim { color:var(--violet); }
+.sub { color:var(--muted); max-width:900px; font-size:18px; }
+.stats { display:flex; gap:12px; flex-wrap:wrap; margin:26px 0 0; }
+.stat { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 18px; min-width:150px; }
+.stat b { display:block; font-size:26px; line-height:1.1; color:var(--teal); }
+.stat span { color:var(--muted); font-size:12px; }
+.banner { margin:24px 0 0; padding:14px 18px; border:1px solid rgba(251,191,36,.35); background:rgba(251,191,36,.08); border-radius:12px; color:#FDE68A; font-size:14px; }
+.layout { display:grid; grid-template-columns:280px minmax(0,1fr); gap:34px; margin-top:34px; }
+nav { position:sticky; top:20px; align-self:start; border:1px solid var(--line); background:linear-gradient(180deg,var(--panel2),var(--panel)); border-radius:16px; padding:16px; max-height:calc(100vh - 40px); overflow:auto; }
+nav .navtitle { color:var(--muted); font-size:11px; letter-spacing:.12em; text-transform:uppercase; margin:4px 8px 10px; }
+nav a { display:block; color:var(--muted); font-size:13px; padding:7px 8px; border-radius:8px; }
+nav a.subnav { padding-left:20px; font-size:12px; color:#8499B0; }
+nav a:hover { color:var(--ink); background:rgba(94,234,212,.08); text-decoration:none; }
+main { min-width:0; }
+main h2 { margin-top:44px; padding-top:18px; border-top:1px solid var(--line); font-size:28px; letter-spacing:-.02em; }
+main h3 { margin-top:30px; color:var(--teal); font-size:19px; }
+main h4 { margin-top:22px; color:var(--violet); font-size:16px; }
+p, li { color:#D5E1EF; }
+strong { color:#fff; }
+code { background:#0A1220; border:1px solid #203049; border-radius:6px; padding:2px 6px; color:#C7F9EE; font-size:.91em; }
+pre { background:#08111F; border:1px solid #203049; border-radius:14px; padding:18px; overflow:auto; line-height:1.55; box-shadow:0 12px 28px rgba(0,0,0,.22); }
+pre code { background:none; border:0; padding:0; color:#D9F5EE; font-size:13px; }
+table { border-collapse:collapse; width:100%; margin:18px 0; display:block; overflow:auto; }
+th, td { border:1px solid var(--line); padding:10px 12px; text-align:left; vertical-align:top; }
+th { background:#132238; color:#fff; font-weight:600; }
+td { background:#0C1726; }
+blockquote { margin:18px 0; padding:12px 18px; border-left:3px solid var(--amber); background:rgba(251,191,36,.06); color:#FDE68A; }
+hr { border:0; border-top:1px solid var(--line); margin:34px 0; }
+ul { padding-left:22px; }
+li.task { list-style:none; margin-left:-22px; }
+@media (max-width:900px) { .layout { display:block; } nav { position:relative; max-height:none; margin-bottom:18px; } .wrap { padding:0 16px 42px; } h1 { font-size:34px; } }
+@media print { nav { display:none; } .layout { display:block; } body { background:#fff; color:#000; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="kicker">Ouroboros Mem · mechanism plan · arXiv:2612.03541</div>
+  <h1>Schema-Mem <span class="dim">/</span> five mechanisms,<br>made code-level.</h1>
+  <p class="sub">把 Schema-Mem 的 fact-level schema units、跨轮链接、schema 检索通道、批处理与 LongMemEval 消融，扩展成可执行的默认关闭方案。核心不联网，历史事实不改写。</p>
+  <div class="stats">
+    <div class="stat"><b>5</b><span>mechanisms borrowed</span></div>
+    <div class="stat"><b>10</b><span>bite-sized tasks</span></div>
+    <div class="stat"><b>0</b><span>defaults changed</span></div>
+    <div class="stat"><b>0</b><span>new runtime deps</span></div>
+  </div>
+  <div class="banner"><strong>PROPOSED / NOT IMPLEMENTED.</strong> 这是设计+实施计划。未跑 Task 9 的 gate 前，不启用 flag、不声称 benchmark 结果。</div>
+</header>
+<div class="layout">
+<nav><div class="navtitle">Contents</div><a href="#global-constraints">Global Constraints</a>
+<a href="#review-focus">Review Focus</a>
+<a href="#file-structure">File Structure</a>
+<a href="#task-0-freeze-the-spec-and-default-off-configuration">Task 0: Freeze the spec and default-off configuration</a>
+<a href="#task-1-proposition-contract-and-validation">Task 1: Proposition contract and validation</a>
+<a href="#task-2-persist-schema-units-as-ordinary-items">Task 2: Persist schema units as ordinary items</a>
+<a href="#task-3-add-the-schema_links-table-and-store-methods">Task 3: Add the <code>schema_links</code> table and Store methods</a>
+<a href="#task-4-validate-and-apply-schema-links-in-memorycore">Task 4: Validate and apply schema links in <code>MemoryCore</code></a>
+<a href="#task-5-batched-link-jobs-and-host-linker-protocol">Task 5: Batched link jobs and host linker protocol</a>
+<a href="#task-6-optional-schema-link-retrieval-channel">Task 6: Optional schema-link retrieval channel</a>
+<a href="#task-7-versioned-schema-update-opt-in-no-destructive-rewrite">Task 7: Versioned schema update (opt-in, no destructive rewrite)</a>
+<a href="#task-8-benchmark-evidence-expansion-and-schema-variants">Task 8: Benchmark evidence expansion and schema variants</a>
+<a href="#task-9-cli-host-adapter-docs-measured-gate">Task 9: CLI, host adapter docs, measured gate</a>
+<a href="#execution-order">Execution Order</a>
+<a href="#default-preservation-gates">Default-Preservation Gates</a>
+<a href="#risks-and-rollbacks">Risks and Rollbacks</a>
+<a href="#self-review-checklist">Self-Review Checklist</a></nav>
+<main><h1 id="schema-mem-borrowing-implementation-plan">Schema-Mem Borrowing Implementation Plan</h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> Add five opt-in Schema-Mem mechanisms to Ouroboros Mem — fact-level proposition candidates, auditable schema links, a schema-link retrieval channel, batched link/update jobs, and LoCoMo/LongMemEval schema ablations — without changing any default behavior.</p>
+<p><strong>Architecture:</strong> Schema units remain ordinary <code>items</code> with a <code>schema_unit</code> flag and a structured proposition payload. Links live in a dedicated <code>schema_links</code> table. The core validates host-produced proposals; host adapters (extractor/linker/updater) are injected, never imported by the core. Retrieval adds one optional RRF channel. All flags default off and every new behavior has a rollback.</p>
+<p><strong>Tech Stack:</strong> Python 3.11 stdlib, SQLite, existing <code>MemoryCore</code>/<code>Store</code>, <code>pytest</code>, host-injected LLM adapters.</p>
+<p><strong>Spec:</strong> <code>docs/specs/SCHEMA_MEM_BORROWING_SPEC.md</code></p>
+<h2 id="global-constraints">Global Constraints</h2>
+<ul>
+<li>Zero runtime dependencies; core must not import <code>urllib</code>, <code>requests</code>, LLM SDKs, or network modules.</li>
+<li><code>schema_units_enabled</code>, <code>schema_links_enabled</code>, <code>schema_retrieval_enabled</code>, <code>schema_update_enabled</code>: all default <code>False</code>.</li>
+<li>Schema schema changes are additive only; no existing table/column is renamed or dropped.</li>
+<li>Raw-first rule: raw user/assistant turns are written before extraction or linking; extraction/link failure never deletes raw.</li>
+<li>No destructive update: never overwrite an existing item's <code>content</code>; create a new item and close the old unit with <code>valid_to</code>.</li>
+<li>Deterministic ordering remains <code>score desc, item_id asc</code>; no new nondeterministic tie-break.</li>
+<li>E4/E6 gate unchanged: <code>delta recall@5</code> 95% CI lower &gt; 0 and <code>p95 ≤ 2× baseline</code>.</li>
+<li>All new retrieval behavior is default-off; a benchmark result is not a default switch.</li>
+</ul>
+<h2 id="review-focus">Review Focus</h2>
+<ul>
+<li>A proposition lacks verbatim evidence, has an out-of-span source, or exceeds keyword/tag caps: reject with a reason, never silently drop.</li>
+<li>A link points to a raw item, an inactive item, a different scope, itself, or an over-cap/tainted unit: reject; <code>safe</code> queries must not surface it.</li>
+<li>A schema-unit hit is scored against raw gold IDs: expand through <code>structured.source_item_ids</code>; otherwise recall is artificially low.</li>
+<li>An update proposal has lower authority than its target or tries to rewrite content: create a versioned successor, preserve old content, and record <code>updates</code>/<code>supersedes</code>.</li>
+<li>Reopening an existing DB must add the new table/column without changing old query output, channel order, or row counts.</li>
+</ul>
+<hr />
+<h2 id="file-structure">File Structure</h2>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>File</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Modify</td>
+<td><code>src/ouroboros_mem/schema.py</code></td>
+<td><code>items.schema_unit</code> column, <code>schema_links</code> DDL/indexes</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>src/ouroboros_mem/store.py</code></td>
+<td>migration, insert column, schema-link CRUD, schema-unit query</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>src/ouroboros_mem/intelligence/contracts.py</code></td>
+<td><code>Proposition</code>, <code>SchemaUnitView</code>, <code>SchemaLinkCandidate</code>, protocols</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>src/ouroboros_mem/intelligence/schema_units.py</code></td>
+<td>proposition validation, payload/view helpers</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>src/ouroboros_mem/intelligence/schema_links.py</code></td>
+<td>link validation, batch job runners</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>src/ouroboros_mem/intelligence/extractor.py</code></td>
+<td>candidate validation with optional proposition</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>src/ouroboros_mem/intelligence/ingest.py</code></td>
+<td>write schema payloads, enqueue link job</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>src/ouroboros_mem/intelligence/fakes.py</code></td>
+<td><code>FakeSchemaLinker</code>, optional fake proposition</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>src/ouroboros_mem/api.py</code></td>
+<td><code>write</code> flag, link/update/read APIs, job branch, schema channel</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>src/ouroboros_mem/intelligence/bench.py</code></td>
+<td>evidence-map recall, <code>use_schema</code> option</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>src/ouroboros_mem/intelligence/standard_bench.py</code></td>
+<td>schema materialization, variant runner</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>scripts/bench_standard.py</code></td>
+<td><code>--schema-variant</code>, <code>--schema-extractor</code> wiring</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>tests/test_defaults_unchanged.py</code></td>
+<td>additive schema assertions</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>tests/test_schema_units.py</code></td>
+<td>contract + persistence tests</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>tests/test_schema_links.py</code></td>
+<td>link validation + Store tests</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>tests/test_schema_jobs.py</code></td>
+<td>batch link/update job tests</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>tests/test_schema_retrieval.py</code></td>
+<td>schema channel tests</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>tests/test_schema_bench.py</code></td>
+<td>evidence expansion + ablation tests</td>
+</tr>
+<tr>
+<td>Modify</td>
+<td><code>docs/DESIGN.md</code> / <code>docs/MEMORY_INTELLIGENCE_ARCHITECTURE.md</code></td>
+<td>design + rollback notes</td>
+</tr>
+<tr>
+<td>Create</td>
+<td><code>docs/SCHEMA_MEM_RESULTS.md</code></td>
+<td>measured results only after runs</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="task-0-freeze-the-spec-and-default-off-configuration">Task 0: Freeze the spec and default-off configuration</h2>
+<p><strong>Files:</strong>
+- Create/read: <code>docs/specs/SCHEMA_MEM_BORROWING_SPEC.md</code>
+- Modify: <code>tests/test_defaults_unchanged.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces: config keys and invariants every later task reads.
+- Consumes: existing <code>_slot</code> config lookup and <code>MemoryCore</code> constructor.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the additive-schema test</strong></li>
+</ul>
+<pre><code class="language-python">def test_schema_mem_tables_and_flags_are_additive(tmp_path):
+    p = str(tmp_path / &quot;m.db&quot;)
+    core = MemoryCore(p)
+    assert core._slot(&quot;schema_units_enabled&quot;, False) is False
+    assert core._slot(&quot;schema_links_enabled&quot;, False) is False
+    assert core._slot(&quot;schema_retrieval_enabled&quot;, False) is False
+    assert core._slot(&quot;schema_update_enabled&quot;, False) is False
+    core._store.close()
+
+    core2 = MemoryCore(p)
+    names = {r[0] for r in core2._store._conn.execute(
+        &quot;SELECT name FROM sqlite_master WHERE type='table'&quot;)}
+    assert &quot;schema_links&quot; in names
+    core2._store.close()
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run the test to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_defaults_unchanged.py::test_schema_mem_tables_and_flags_are_additive -v</code>
+Expected: FAIL because <code>schema_links</code> does not exist yet.</p>
+<ul>
+<li>[ ] <strong>Step 3: Add the spec reference to the plan/spec docs</strong></li>
+</ul>
+<p>Use <code>docs/specs/SCHEMA_MEM_BORROWING_SPEC.md</code> as the frozen contract. No code in this step.</p>
+<ul>
+<li>[ ] <strong>Step 4: Run the existing defaults suite</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_defaults_unchanged.py -q</code>
+Expected: the new test fails; existing tests pass.</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add docs/specs/SCHEMA_MEM_BORROWING_SPEC.md tests/test_defaults_unchanged.py
+git commit -m &quot;docs: freeze schema-mem borrowing spec&quot;
+</code></pre>
+<hr />
+<h2 id="task-1-proposition-contract-and-validation">Task 1: Proposition contract and validation</h2>
+<p><strong>Files:</strong>
+- Modify: <code>src/ouroboros_mem/intelligence/contracts.py:50-83</code>
+- Create: <code>src/ouroboros_mem/intelligence/schema_units.py</code>
+- Modify: <code>src/ouroboros_mem/intelligence/extractor.py:21-59</code>
+- Test: <code>tests/test_schema_units.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces <code>Proposition</code>, <code>SchemaUnitView</code>, <code>SchemaLinkCandidate</code>; <code>validate_proposition(raw_text, cand, spec) -&gt; str | None</code>; <code>schema_payload(cand) -&gt; dict</code>.
+- Consumes existing <code>MemoryCandidate</code>, <code>_norm</code>, <code>VALID_KINDS</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests for the contract and validation</strong></li>
+</ul>
+<pre><code class="language-python">from ouroboros_mem.intelligence.contracts import MemoryCandidate, Proposition
+from ouroboros_mem.intelligence.schema_units import validate_proposition, schema_payload
+
+def test_proposition_requires_verbatim_content():
+    cand = MemoryCandidate(kind=&quot;semantic&quot;, content=&quot;用户住在上海&quot;,
+                           evidence=&quot;我住在上海&quot;, confidence=0.9,
+                           proposition=Proposition(content=&quot;用户住在北京&quot;,
+                                                   keywords=(&quot;上海&quot;,)))
+    assert validate_proposition(&quot;我住在上海&quot;, cand, {}) == &quot;schema-content-mismatch&quot;
+
+def test_keywords_and_tags_are_bounded():
+    cand = MemoryCandidate(kind=&quot;semantic&quot;, content=&quot;用户住在上海&quot;,
+                           evidence=&quot;我住在上海&quot;, confidence=0.9,
+                           proposition=Proposition(content=&quot;用户住在上海&quot;,
+                                                   keywords=tuple(f&quot;k{i}&quot; for i in range(20)))
+    assert validate_proposition(&quot;我住在上海&quot;, cand,
+                                {&quot;schema_max_keywords&quot;: 12}) == &quot;schema-keywords-cap&quot;
+
+def test_valid_proposition_payload_is_json_safe():
+    cand = MemoryCandidate(kind=&quot;semantic&quot;, content=&quot;用户住在上海&quot;,
+                           evidence=&quot;我住在上海&quot;, confidence=0.9,
+                           proposition=Proposition(content=&quot;用户住在上海&quot;,
+                                                   keywords=(&quot;上海&quot;, &quot;居住&quot;),
+                                                   tags=(&quot;profile&quot;,),
+                                                   predicate=&quot;live_in&quot;,
+                                                   arguments=(&quot;用户&quot;, &quot;上海&quot;),
+                                                   source_span=(0, 5)))
+    assert validate_proposition(&quot;我住在上海&quot;, cand, {}) is None
+    payload = schema_payload(cand)
+    assert payload[&quot;keywords&quot;] == [&quot;上海&quot;, &quot;居住&quot;]
+    assert payload[&quot;arguments&quot;] == [&quot;用户&quot;, &quot;上海&quot;]
+    assert payload[&quot;source_span&quot;] == [0, 5]
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run tests to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_units.py -q</code>
+Expected: FAIL with import/name errors.</p>
+<ul>
+<li>[ ] <strong>Step 3: Add dataclasses and validation</strong></li>
+</ul>
+<p>Add to <code>contracts.py</code> exactly these fields:</p>
+<pre><code class="language-python">@dataclass(frozen=True)
+class Proposition:
+    content: str
+    keywords: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    predicate: str | None = None
+    arguments: tuple[str, ...] = ()
+    source_span: tuple[int, int] | None = None
+
+@dataclass(frozen=True)
+class SchemaUnitView:
+    item_id: str
+    content: str
+    keywords: tuple[str, ...]
+    tags: tuple[str, ...]
+    predicate: str | None
+    arguments: tuple[str, ...]
+    source_item_ids: tuple[str, ...]
+    scope: str
+    tainted: bool
+
+@dataclass(frozen=True)
+class SchemaLinkCandidate:
+    from_id: str
+    to_id: str
+    relation: str = &quot;schema_link&quot;
+    confidence: float = 0.7
+    reason: str = &quot;&quot;
+    evidence: str = &quot;&quot;
+    source_rank: int | None = None
+    source_score: float | None = None
+</code></pre>
+<p>Add <code>proposition: Proposition | None = None</code> to <code>MemoryCandidate</code> after <code>source_span</code>.</p>
+<p>Implement <code>validate_proposition</code> in <code>schema_units.py</code> with these exact reasons:</p>
+<ul>
+<li><code>schema-content-mismatch</code> — <code>proposition.content</code> normalized != candidate content normalized.</li>
+<li><code>schema-evidence-missing</code> — candidate evidence absent from raw text (existing extractor already checks; keep a defensive check).</li>
+<li><code>schema-keywords-cap</code> / <code>schema-tags-cap</code> — counts exceed <code>schema_max_keywords=12</code> / <code>schema_max_tags=8</code>.</li>
+<li><code>schema-keyword-invalid</code> / <code>schema-tag-invalid</code> — empty or &gt;64 chars.</li>
+<li><code>schema-span-invalid</code> — span not a 2-tuple of ints inside raw text.</li>
+<li><code>schema-predicate-invalid</code> — predicate not a string or &gt;64 chars.</li>
+<li><code>schema-arguments-invalid</code> — argument not a string or &gt;64 chars.</li>
+</ul>
+<p><code>schema_payload</code> returns only JSON-safe primitives; tuple → list; <code>None</code> omitted or <code>None</code>; no arbitrary objects.</p>
+<ul>
+<li>[ ] <strong>Step 4: Wire validation into <code>validate_candidates</code></strong></li>
+</ul>
+<p><code>validate_candidates</code> reads optional <code>schema_units_enabled</code> from <code>spec</code>. When true and <code>getattr(cand, "proposition", None) is not None</code>, call <code>validate_proposition(raw_text, cand, spec)</code> and reject with that reason. When false, ignore the proposition entirely (byte-identical legacy behavior).</p>
+<ul>
+<li>[ ] <strong>Step 5: Run tests and full legacy extractor tests</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_units.py tests/test_extractor.py -q</code>
+Expected: all pass; legacy tests unchanged.</p>
+<ul>
+<li>[ ] <strong>Step 6: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add src/ouroboros_mem/intelligence/contracts.py src/ouroboros_mem/intelligence/schema_units.py src/ouroboros_mem/intelligence/extractor.py tests/test_schema_units.py
+git commit -m &quot;feat(schema): add proposition contract and host-side validation&quot;
+</code></pre>
+<hr />
+<h2 id="task-2-persist-schema-units-as-ordinary-items">Task 2: Persist schema units as ordinary items</h2>
+<p><strong>Files:</strong>
+- Modify: <code>src/ouroboros_mem/schema.py</code> (items DDL, index)
+- Modify: <code>src/ouroboros_mem/store.py</code> <code>_ensure_columns</code>, <code>insert</code>
+- Modify: <code>src/ouroboros_mem/api.py</code> <code>write</code>
+- Modify: <code>src/ouroboros_mem/intelligence/ingest.py</code>
+- Test: <code>tests/test_schema_units.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces <code>items.schema_unit</code>; <code>write(..., schema_unit: bool | None = None)</code>; <code>Ingestor</code> writes <code>structured.schema</code> and returns <code>schema_ids</code>.
+- Consumes Task 1 <code>schema_payload</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong></li>
+</ul>
+<pre><code class="language-python">def test_schema_flag_off_keeps_legacy_shape(tmp_path):
+    core = MemoryCore(str(tmp_path / &quot;m.db&quot;),
+                      config={&quot;intelligence_enabled&quot;: True})
+    cand = MemoryCandidate(kind=&quot;semantic&quot;, content=&quot;用户住在上海&quot;,
+                           evidence=&quot;我住在上海&quot;, confidence=0.9,
+                           proposition=Proposition(content=&quot;用户住在上海&quot;,
+                                                   keywords=(&quot;上海&quot;,)))
+    core.ingest_turn(&quot;我住在上海&quot;, &quot;&quot;, extractor=FakeExtractor([cand]),
+                     inline=True)
+    item = core._store.get(core._store.all_items()[-1][&quot;id&quot;])
+    assert item[&quot;schema_unit&quot;] == 0
+    assert &quot;schema&quot; not in (item[&quot;structured&quot;] or {})
+
+def test_schema_flag_on_persists_payload(tmp_path):
+    core = MemoryCore(str(tmp_path / &quot;m.db&quot;),
+                      config={&quot;intelligence_enabled&quot;: True,
+                              &quot;schema_units_enabled&quot;: True})
+    cand = MemoryCandidate(kind=&quot;semantic&quot;, content=&quot;用户住在上海&quot;,
+                           evidence=&quot;我住在上海&quot;, confidence=0.9,
+                           proposition=Proposition(content=&quot;用户住在上海&quot;,
+                                                   keywords=(&quot;上海&quot;,),
+                                                   tags=(&quot;profile&quot;,),
+                                                   predicate=&quot;live_in&quot;,
+                                                   arguments=(&quot;用户&quot;, &quot;上海&quot;)))
+    r = core.ingest_turn(&quot;我住在上海&quot;, &quot;&quot;, extractor=FakeExtractor([cand]),
+                         inline=True)
+    assert r[&quot;schema_ids&quot;]
+    item = core._store.get(r[&quot;schema_ids&quot;][0])
+    assert item[&quot;schema_unit&quot;] == 1
+    assert item[&quot;structured&quot;][&quot;schema&quot;][&quot;keywords&quot;] == [&quot;上海&quot;]
+    assert item[&quot;structured&quot;][&quot;source_item_ids&quot;] == r[&quot;raw_ids&quot;]
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_units.py -q</code>
+Expected: FAIL (<code>schema_unit</code> column/key not present, <code>schema_ids</code> absent).</p>
+<ul>
+<li>[ ] <strong>Step 3: Add schema and migration</strong></li>
+</ul>
+<p>In <code>schema.py</code> items DDL add <code>schema_unit INTEGER NOT NULL DEFAULT 0</code> and in the DDL section add:</p>
+<pre><code class="language-sql">CREATE INDEX IF NOT EXISTS ix_items_schema_unit
+  ON items(schema_unit, scope, valid_to);
+</code></pre>
+<p>In <code>store.py:_ensure_columns</code> add:</p>
+<pre><code class="language-python">(&quot;schema_unit&quot;, &quot;INTEGER NOT NULL DEFAULT 0&quot;)
+</code></pre>
+<p>At the end of <code>_ensure_columns</code>, create <code>ix_items_schema_unit</code>.</p>
+<p>In <code>store.py:insert</code>, add <code>schema_unit</code> to the INSERT column list and value:</p>
+<pre><code class="language-python">item.get(&quot;schema_unit&quot;, 0),
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 4: Add write/schema persistence</strong></li>
+</ul>
+<p><code>MemoryCore.write</code> gains keyword-only <code>schema_unit: bool | None = None</code>. Compute:</p>
+<pre><code class="language-python">schema_flag = (bool(schema_unit) if schema_unit is not None
+               else bool((structured or {}).get(&quot;schema_unit&quot;)))
+</code></pre>
+<p>Only allow it when <code>self._slot("schema_units_enabled", False)</code> is true; otherwise set to 0. Include <code>"schema_unit": 1 if schema_flag else 0</code> in the <code>store.insert</code> item dict.</p>
+<p>In <code>Ingestor.run_payload</code>, after <code>st</code> is built and before <code>core.write</code>:</p>
+<pre><code class="language-python">if cand.proposition is not None and bool(core._slot(&quot;schema_units_enabled&quot;, False)):
+    st[&quot;schema_unit&quot;] = True
+    st[&quot;schema&quot;] = schema_payload(cand)
+    st[&quot;schema_key&quot;] = schema_key(cand)
+    st[&quot;source_item_ids&quot;] = list(parent_ids)
+    st[&quot;source_turn_hash&quot;] = th
+</code></pre>
+<p>Collect <code>schema_ids</code> from successful schema writes; add <code>"schema_ids"</code> and <code>"schema_count"</code> to the result. Do not change <code>written</code>/<code>merged</code> semantics.</p>
+<ul>
+<li>[ ] <strong>Step 5: Run tests + defaults</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_units.py tests/test_defaults_unchanged.py tests/test_extractor.py -q</code>
+Expected: pass; flags off behavior unchanged.</p>
+<ul>
+<li>[ ] <strong>Step 6: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add src/ouroboros_mem/schema.py src/ouroboros_mem/store.py src/ouroboros_mem/api.py src/ouroboros_mem/intelligence/ingest.py tests/test_schema_units.py
+git commit -m &quot;feat(schema): persist fact-level units on the existing item store&quot;
+</code></pre>
+<hr />
+<h2 id="task-3-add-the-schema_links-table-and-store-methods">Task 3: Add the <code>schema_links</code> table and Store methods</h2>
+<p><strong>Files:</strong>
+- Modify: <code>src/ouroboros_mem/schema.py</code>
+- Modify: <code>src/ouroboros_mem/store.py</code>
+- Test: <code>tests/test_schema_links.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces <code>Store.add_schema_link(...) -&gt; tuple[bool, str]</code>, <code>Store.schema_links_of(...)</code>, <code>Store.expire_schema_link(...)</code>, <code>Store.schema_unit_items(...)</code>.
+- Consumes Task 2 <code>items.schema_unit</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong></li>
+</ul>
+<pre><code class="language-python">def test_schema_link_store_roundtrip(tmp_path):
+    core = MemoryCore(str(tmp_path / &quot;m.db&quot;),
+                      config={&quot;schema_units_enabled&quot;: True})
+    a = core.write(&quot;semantic&quot;, &quot;fact a&quot;, core_src, structured={&quot;schema_unit&quot;: True},
+                   schema_unit=True)
+    b = core.write(&quot;semantic&quot;, &quot;fact b&quot;, core_src, structured={&quot;schema_unit&quot;: True},
+                   schema_unit=True)
+    inserted, link_id = core._store.add_schema_link(
+        from_item_id=a[&quot;id&quot;], to_item_id=b[&quot;id&quot;],
+        relation=&quot;schema_link&quot;, confidence=0.8, reason=&quot;same key&quot;,
+        evidence=&quot;keys&quot;, model_id=&quot;fake&quot;, prompt_version=&quot;v1&quot;,
+        scope=&quot;default&quot;, valid_from=1000.0)
+    assert inserted and link_id.startswith(&quot;L-&quot;)
+    rows = core._store.schema_links_of(a[&quot;id&quot;])
+    assert rows[0][&quot;to_item_id&quot;] == b[&quot;id&quot;]
+
+def test_schema_link_unique_and_expiry(tmp_path):
+    core = MemoryCore(str(tmp_path / &quot;m.db&quot;),
+                      config={&quot;schema_units_enabled&quot;: True})
+    ...
+    assert core._store.expire_schema_link(link_id, 2000.0) is True
+    assert core._store.schema_links_of(a[&quot;id&quot;], now=2001.0) == []
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_links.py -q</code>
+Expected: FAIL with missing table/method.</p>
+<ul>
+<li>[ ] <strong>Step 3: Add the DDL</strong></li>
+</ul>
+<p>Add the <code>schema_links</code> table and indexes from the spec. Include <code>scope</code>, <code>reason</code>, <code>evidence</code>, <code>model_id</code>, <code>prompt_version</code>, <code>source_rank</code>, <code>source_score</code>, <code>provenance</code>, <code>valid_from</code>, <code>valid_to</code>, <code>created_at</code>.</p>
+<ul>
+<li>[ ] <strong>Step 4: Implement Store methods</strong></li>
+</ul>
+<p><code>add_schema_link</code>:</p>
+<pre><code class="language-python">def add_schema_link(self, *, from_item_id, to_item_id, relation,
+                    confidence, reason=&quot;&quot;, evidence=&quot;&quot;, model_id=&quot;&quot;,
+                    prompt_version=&quot;&quot;, scope=&quot;default&quot;, provenance=None,
+                    source_rank=None, source_score=None,
+                    valid_from=None) -&gt; tuple[bool, str]:
+    link_id = &quot;L-&quot; + hashlib.sha256(
+        f&quot;{from_item_id}|{to_item_id}|{relation}&quot;.encode(&quot;utf-8&quot;)).hexdigest()[:12]
+    cur = self._conn.execute(
+        &quot;INSERT OR IGNORE INTO schema_links(...) VALUES(...)&quot;,
+        (...),
+    )
+    self._commit()
+    return bool(cur.rowcount), link_id
+</code></pre>
+<p><code>schema_links_of</code> filters:</p>
+<pre><code class="language-python">WHERE (from_item_id = :iid OR to_item_id = :iid)
+  AND (valid_from IS NULL OR valid_from &lt;= :now)
+  AND (valid_to IS NULL OR valid_to &gt; :now)
+</code></pre>
+<p>when <code>now</code> is given; otherwise ignore time filters. Sort by <code>confidence DESC, created_at ASC, id ASC</code>.</p>
+<p><code>schema_unit_items</code> query:</p>
+<pre><code class="language-python">SELECT * FROM items
+WHERE schema_unit = 1
+  AND valid_to IS NULL
+  [AND scope = :scope]
+  [AND tainted = 0 AND negative = 0 when safe]
+ORDER BY created_at ASC, id ASC
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 5: Run tests</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_links.py tests/test_defaults_unchanged.py -q</code>
+Expected: pass.</p>
+<ul>
+<li>[ ] <strong>Step 6: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add src/ouroboros_mem/schema.py src/ouroboros_mem/store.py tests/test_schema_links.py
+git commit -m &quot;feat(schema): add auditable schema-link storage&quot;
+</code></pre>
+<hr />
+<h2 id="task-4-validate-and-apply-schema-links-in-memorycore">Task 4: Validate and apply schema links in <code>MemoryCore</code></h2>
+<p><strong>Files:</strong>
+- Create: <code>src/ouroboros_mem/intelligence/schema_links.py</code>
+- Modify: <code>src/ouroboros_mem/api.py</code> (after <code>write</code> / intelligence section)
+- Test: <code>tests/test_schema_links.py</code>
+- Create: <code>src/ouroboros_mem/intelligence/schema_units.py</code> helpers if not already.</p>
+<p><strong>Interfaces:</strong>
+- Produces <code>SCHEMA_RELATIONS</code>, <code>validate_schema_links(...) -&gt; (accepted, rejected)</code>, <code>MemoryCore.schema_unit_views</code>, <code>MemoryCore.schema_candidates</code>, <code>MemoryCore.link_schema_units</code>, <code>MemoryCore.schema_links</code>.
+- Consumes Task 1 views, Task 3 store methods.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong></li>
+</ul>
+<pre><code class="language-python">from ouroboros_mem import MemoryCore
+from ouroboros_mem.intelligence.contracts import SchemaLinkCandidate
+from ouroboros_mem.intelligence.schema_links import validate_schema_links
+
+def test_link_rejects_raw_or_cross_scope(tmp_path):
+    core = MemoryCore(str(tmp_path / &quot;m.db&quot;),
+                      config={&quot;schema_units_enabled&quot;: True})
+    raw = core.write(&quot;episodic&quot;, &quot;raw&quot;, core_src)
+    unit = core.write(&quot;semantic&quot;, &quot;fact&quot;, core_src,
+                      structured={&quot;schema_unit&quot;: True}, schema_unit=True,
+                      scope=&quot;team-a&quot;)
+    views = {u.item_id: u for u in core.schema_unit_views([unit[&quot;id&quot;]])}
+    accepted, rejected = validate_schema_links(
+        [SchemaLinkCandidate(from_id=unit[&quot;id&quot;], to_id=raw[&quot;id&quot;], reason=&quot;bad&quot;)],
+        units_by_id=views,
+        active_ids={unit[&quot;id&quot;], raw[&quot;id&quot;]},
+        scopes={unit[&quot;id&quot;]: &quot;team-a&quot;, raw[&quot;id&quot;]: &quot;default&quot;},
+        max_per_unit=8, min_confidence=0.6)
+    assert not accepted
+    assert rejected[0][&quot;reason&quot;] == &quot;target-not-schema-unit&quot;
+
+def test_link_self_and_confidence_rejected(core):
+    ...
+    assert rejected[0][&quot;reason&quot;] in {&quot;self-link&quot;, &quot;low-confidence&quot;}
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_links.py -q</code>
+Expected: FAIL with missing names.</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement <code>schema_links.py</code></strong></li>
+</ul>
+<p>Allowed relations:</p>
+<pre><code class="language-python">SCHEMA_RELATIONS = frozenset(
+    {&quot;schema_link&quot;, &quot;supports&quot;, &quot;contradicts&quot;, &quot;updates&quot;, &quot;elaborates&quot;}
+)
+</code></pre>
+<p><code>validate_schema_links</code> checks in this order and returns a rejected row with <code>index</code>, <code>reason</code>, and the candidate's ids:</p>
+<ol>
+<li>from/to non-empty and <code>from != to</code> → <code>self-link</code></li>
+<li>both in <code>units_by_id</code>/<code>active_ids</code> → <code>endpoint-inactive</code></li>
+<li>both are schema units → <code>target-not-schema-unit</code> / <code>source-not-schema-unit</code></li>
+<li>same scope → <code>cross-scope</code></li>
+<li>relation in allowlist → <code>relation-not-allowed</code></li>
+<li>confidence finite and within <code>[min_confidence, 1]</code> → <code>low-confidence</code></li>
+<li>reason length ≤ 200; evidence length ≤ 500 → <code>reason-too-long</code> / <code>evidence-too-long</code></li>
+<li>existing count per <code>from_id</code> &lt; <code>max_per_unit</code> → <code>over-cap</code></li>
+<li>not <code>tainted</code> endpoint when caller asks <code>safe=True</code> → <code>tainted-endpoint</code></li>
+</ol>
+<ul>
+<li>[ ] <strong>Step 4: Implement <code>MemoryCore</code> APIs</strong></li>
+</ul>
+<pre><code class="language-python">def schema_unit_views(self, item_ids: list[str] | None = None) -&gt; list[SchemaUnitView]: ...
+def schema_candidates(self, unit_id: str, k: int = 5) -&gt; list[SchemaUnitView]: ...
+@_transactional
+def link_schema_units(self, links, *, model_id=&quot;&quot;, prompt_version=&quot;&quot;, turn_hash=None) -&gt; dict: ...
+def schema_links(self, item_id: str | None = None, *, direction=&quot;both&quot;) -&gt; list[dict]: ...
+</code></pre>
+<p><code>schema_candidates</code> uses <code>Store.schema_unit_items</code> in the unit's scope, excludes self and already-linked targets, scores with existing <code>retrieval.score_items</code> against <code>content + " " + " ".join(keywords) + " " + " ".join(tags)</code>, and returns top-k views. No LLM/network.</p>
+<p><code>link_schema_units</code> builds views/scopes, calls <code>validate_schema_links</code>, writes accepted rows through <code>Store.add_schema_link</code>, logs one <code>audit</code> row with counts, and returns:</p>
+<pre><code class="language-python">{&quot;written&quot;: len(written_ids), &quot;link_ids&quot;: written_ids,
+ &quot;rejected&quot;: rejected, &quot;unit_ids&quot;: ...}
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 5: Run tests</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_links.py tests/test_defaults_unchanged.py -q</code>
+Expected: pass; no link rows when flag off.</p>
+<ul>
+<li>[ ] <strong>Step 6: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add src/ouroboros_mem/intelligence/schema_links.py src/ouroboros_mem/intelligence/schema_units.py src/ouroboros_mem/api.py tests/test_schema_links.py
+git commit -m &quot;feat(schema): validate and persist fact-to-fact links&quot;
+</code></pre>
+<hr />
+<h2 id="task-5-batched-link-jobs-and-host-linker-protocol">Task 5: Batched link jobs and host linker protocol</h2>
+<p><strong>Files:</strong>
+- Modify: <code>src/ouroboros_mem/intelligence/contracts.py</code> (<code>SchemaLinker</code> protocol)
+- Modify: <code>src/ouroboros_mem/intelligence/ingest.py</code> (enqueue after schema writes)
+- Modify: <code>src/ouroboros_mem/api.py</code> <code>jobs_pump</code> / <code>bind_intelligence</code>
+- Modify: <code>src/ouroboros_mem/intelligence/fakes.py</code>
+- Test: <code>tests/test_schema_jobs.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces <code>SchemaLinker</code> protocol, <code>run_schema_link_job(core, payload)</code>, <code>FakeSchemaLinker</code>.
+- Consumes Task 4 <code>link_schema_units</code> and <code>schema_candidates</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong></li>
+</ul>
+<pre><code class="language-python">import pytest
+from ouroboros_mem import MemoryCore
+from ouroboros_mem.intelligence.fakes import FakeSchemaExtractor, FakeSchemaLinker
+from ouroboros_mem.provider import MemoryProvider
+
+@pytest.fixture
+def core(tmp_path):
+    return MemoryCore(str(tmp_path / &quot;m.db&quot;),
+                      config={&quot;intelligence_enabled&quot;: True,
+                              &quot;schema_units_enabled&quot;: True,
+                              &quot;schema_links_enabled&quot;: True,
+                              &quot;jobs_enabled&quot;: True})
+
+def test_link_job_enqueued_once_per_turn(core):
+    provider = MemoryProvider(core, extractor=FakeSchemaExtractor())
+    provider.sync_turn(&quot;我住在上海&quot;, &quot;记住&quot;)
+    jobs = core._store._conn.execute(
+        &quot;SELECT * FROM jobs WHERE kind='schema_link_turn'&quot;).fetchall()
+    assert len(jobs) == 1
+    assert jobs[0][&quot;idempotency_key&quot;].endswith(&quot;:schema_link&quot;)
+
+def test_link_job_writes_only_valid_links(core):
+    core.bind_intelligence(schema_linker=FakeSchemaLinker())
+    provider = MemoryProvider(core, extractor=FakeSchemaExtractor())
+    provider.sync_turn(&quot;我住在上海&quot;, &quot;记住&quot;)
+    core.jobs_pump(budget_ms=500)
+    unit = [it for it in core._store.all_items() if it.get(&quot;schema_unit&quot;)][0]
+    assert core.schema_links(unit[&quot;id&quot;])  # returns stored link
+
+def test_linker_failure_keeps_raw_and_units(core):
+    class BadLinker:
+        model_id = &quot;bad&quot;; prompt_version = &quot;v1&quot;
+        def link(self, units, candidates): raise RuntimeError(&quot;boom&quot;)
+    core.bind_intelligence(schema_linker=BadLinker())
+    ...
+    assert core._store.get(raw_id) is not None
+    assert core._store.get(unit_id) is not None
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_jobs.py -q</code>
+Expected: FAIL with missing protocol/job kind.</p>
+<ul>
+<li>[ ] <strong>Step 3: Add protocol and binding</strong></li>
+</ul>
+<pre><code class="language-python">class SchemaLinker(Protocol):
+    model_id: str
+    prompt_version: str
+    def link(self, units: Sequence[SchemaUnitView],
+             candidates: Sequence[SchemaUnitView]) -&gt; list[SchemaLinkCandidate]: ...
+</code></pre>
+<p>Add <code>schema_linker=None</code> to <code>bind_intelligence</code>, store as <code>self._schema_linker</code>; initialize to <code>None</code> in <code>__init__</code>. <code>bind_intelligence</code> return includes <code>"schema_linker": ...</code> but does not add a new required key to callers.</p>
+<ul>
+<li>[ ] <strong>Step 4: Enqueue and run the job</strong></li>
+</ul>
+<p>In <code>Ingestor.run_payload</code>, after collecting <code>schema_ids</code>:</p>
+<pre><code class="language-python">if schema_ids and bool(core._slot(&quot;schema_links_enabled&quot;, False)):
+    payload = {&quot;unit_ids&quot;: schema_ids, &quot;turn_hash&quot;: th,
+               &quot;model_id&quot;: getattr(linker, &quot;model_id&quot;, &quot;&quot;),
+               &quot;prompt_version&quot;: getattr(linker, &quot;prompt_version&quot;, &quot;&quot;)}
+    if bool(core._slot(&quot;schema_link_inline&quot;, False)):
+        from .schema_links import run_schema_link_job
+        run_schema_link_job(core, payload)
+    else:
+        core.jobs_enqueue(&quot;schema_link_turn&quot;, payload,
+                          idempotency_key=f&quot;{th}:schema_link&quot;,
+                          priority=80)
+</code></pre>
+<p>Only enqueue when <code>getattr(core, "_schema_linker", None)</code> is not None; otherwise return <code>schema_link_status="not-bound"</code> and do not enqueue a job that can only fail.</p>
+<p>Add a <code>jobs_pump</code> branch:</p>
+<pre><code class="language-python">elif kind == &quot;schema_link_turn&quot;:
+    from .intelligence.schema_links import run_schema_link_job
+    res = run_schema_link_job(self, payload)
+    self._jobs.finish(job[&quot;id&quot;], res)
+</code></pre>
+<p><code>run_schema_link_job</code>:
+- loads <code>core.schema_unit_views(payload["unit_ids"])</code>;
+- builds a candidate set via <code>core.schema_candidates</code> for each unit, capped by <code>schema_link_candidates</code>;
+- calls <code>linker.link(units, candidates)</code> once for the whole turn (batch, not per unit);
+- calls <code>core.link_schema_units(links, model_id=..., prompt_version=..., turn_hash=...)</code>;
+- returns <code>{"status":"ok","written":...,"rejected":...}</code>; raises <code>InvalidPayload</code> only when the linker is not bound.</p>
+<ul>
+<li>[ ] <strong>Step 5: Add fake linker and fake extractor</strong></li>
+</ul>
+<p><code>FakeSchemaLinker</code> in <code>fakes.py</code> returns a deterministic link for the first unit/candidate pair when both have a shared keyword, with <code>model_id="fake-schema-linker"</code> and <code>prompt_version="v1"</code>.</p>
+<p><code>FakeSchemaExtractor</code> wraps <code>FakeExtractor</code> and returns one <code>MemoryCandidate</code> with a <code>Proposition</code> whose content equals the candidate content; it is used only in tests, never by production hosts.</p>
+<ul>
+<li>[ ] <strong>Step 6: Run tests + no-LLM scan</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_jobs.py tests/test_semantic_contracts.py -q</code>
+Expected: pass; the core import scan sees no network/LLM imports.</p>
+<ul>
+<li>[ ] <strong>Step 7: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add src/ouroboros_mem/intelligence/contracts.py src/ouroboros_mem/intelligence/ingest.py src/ouroboros_mem/api.py src/ouroboros_mem/intelligence/fakes.py src/ouroboros_mem/intelligence/schema_links.py tests/test_schema_jobs.py
+git commit -m &quot;feat(schema): batch link jobs through the host linker&quot;
+</code></pre>
+<hr />
+<h2 id="task-6-optional-schema-link-retrieval-channel">Task 6: Optional schema-link retrieval channel</h2>
+<p><strong>Files:</strong>
+- Modify: <code>src/ouroboros_mem/api.py</code> <code>query_hybrid_v2</code>
+- Modify: <code>src/ouroboros_mem/intelligence/schema_links.py</code> expansion helper
+- Test: <code>tests/test_schema_retrieval.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces <code>MemoryCore._schema_channel(q, k, as_of, scope, safe)</code> and <code>expand_schema_links</code>.
+- Consumes Task 2 units and Task 4 links.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong></li>
+</ul>
+<pre><code class="language-python">def test_schema_channel_off_is_byte_identical(core):
+    before = core.query_hybrid_v2(&quot;alpha&quot;, k=3, return_meta=True)
+    assert &quot;schema&quot; not in before[&quot;channels&quot;]
+
+def test_schema_channel_adds_links(core):
+    core._config[&quot;schema_retrieval_enabled&quot;] = True
+    ...
+    hits = core.query_hybrid_v2(&quot;keys&quot;, k=5, return_meta=True)
+    assert &quot;schema&quot; in hits[&quot;channels&quot;]
+    assert any(hit[&quot;breakdown&quot;].get(&quot;via_schema_link&quot;) for hit in hits[&quot;hits&quot;])
+
+def test_schema_channel_safe_skips_tainted(core):
+    ...
+    assert not any(&quot;schema&quot; in h[&quot;breakdown&quot;].get(&quot;channels&quot;, [])
+                   for h in unsafe_hits)
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_retrieval.py -q</code>
+Expected: FAIL because no <code>schema</code> channel.</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement <code>_schema_channel</code></strong></li>
+</ul>
+<p>Algorithm (deterministic, no LLM):</p>
+<ol>
+<li><code>units = self._store.schema_unit_items(scope=scope, as_of=as_of, safe=safe)</code>.</li>
+<li>Clone each unit for scoring with <code>content = content + " " + keywords + " " + tags</code>; keep original item in <code>item</code>.</li>
+<li><code>ranked = score_items(q, clones, now=self._clock(), weights=None)</code>; take <code>k</code>.</li>
+<li>For each ranked unit, load <code>schema_links_of(unit_id, now=as_of or now, direction="out")</code>, filter <code>confidence &gt;= schema_link_min_confidence</code>, cap <code>schema_expand_max=8</code>, and add linked items if active/safe/scope.</li>
+<li>Return <code>hits</code> with <code>breakdown={"schema": score, "via_schema_link": bool, "link_from": ..., "link_confidence": ...}</code>.</li>
+</ol>
+<ul>
+<li>[ ] <strong>Step 4: Hook into <code>query_hybrid_v2</code></strong></li>
+</ul>
+<p>After the existing entity graph block and before <code>if not channels</code>:</p>
+<pre><code class="language-python">if bool(self._slot(&quot;schema_retrieval_enabled&quot;, False)):
+    srows = self._schema_channel(q, k=max(k, 16), as_of=as_of,
+                                 scope=scope, safe=safe)
+    if srows:
+        channels.append(&quot;schema&quot;)
+        rankings.append([h[&quot;item&quot;][&quot;id&quot;] for h in srows])
+        for h in srows:
+            by_id.setdefault(h[&quot;item&quot;][&quot;id&quot;], h)
+</code></pre>
+<p>Add <code>w["schema"] = float(self._slot("schema_retrieval_weight", 0.10))</code> only when the channel exists. Do not change default weights or channel order when the flag is false.</p>
+<ul>
+<li>[ ] <strong>Step 5: Run tests</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_retrieval.py tests/test_memory_query.py tests/test_defaults_unchanged.py -q</code>
+Expected: pass; off path identical.</p>
+<ul>
+<li>[ ] <strong>Step 6: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add src/ouroboros_mem/api.py src/ouroboros_mem/intelligence/schema_links.py tests/test_schema_retrieval.py
+git commit -m &quot;feat(schema): add opt-in schema-link retrieval channel&quot;
+</code></pre>
+<hr />
+<h2 id="task-7-versioned-schema-update-opt-in-no-destructive-rewrite">Task 7: Versioned schema update (opt-in, no destructive rewrite)</h2>
+<p><strong>Files:</strong>
+- Modify: <code>src/ouroboros_mem/intelligence/contracts.py</code> (<code>SchemaPatchCandidate</code>, <code>SchemaUpdater</code> protocol)
+- Create: <code>src/ouroboros_mem/intelligence/schema_update.py</code>
+- Modify: <code>src/ouroboros_mem/api.py</code> (<code>apply_schema_patches</code>, <code>schema_update_turn</code> job)
+- Modify: <code>src/ouroboros_mem/intelligence/fakes.py</code>
+- Test: <code>tests/test_schema_jobs.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces <code>SchemaPatchCandidate</code>, <code>SchemaUpdater</code>, <code>run_schema_update_job</code>, <code>MemoryCore.apply_schema_patches</code>.
+- Consumes Task 4 link/version primitives and existing <code>write</code>, <code>set_valid_to</code>, <code>add_ref</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong></li>
+</ul>
+<pre><code class="language-python">def test_patch_creates_successor_and_closes_old(core):
+    old = core.write(...)
+    core.apply_schema_patches([SchemaPatchCandidate(
+        target_id=old[&quot;id&quot;], content=&quot;updated fact&quot;,
+        keywords=(&quot;updated&quot;,), tags=(&quot;profile&quot;,), confidence=0.9,
+        reason=&quot;new detail&quot;)])
+    old_after = core._store.get(old[&quot;id&quot;])
+    assert old_after[&quot;content&quot;] == old[&quot;content&quot;]       # never rewritten
+    assert old_after[&quot;valid_to&quot;] is not None
+    new_id = core._store._conn.execute(
+        &quot;SELECT from_id FROM refs WHERE to_id=? AND relation='supersedes'&quot;,
+        (old[&quot;id&quot;],)).fetchone()[0]
+    new = core._store.get(new_id)
+    assert new[&quot;structured&quot;][&quot;schema&quot;][&quot;supersedes&quot;] == old[&quot;id&quot;]
+
+def test_patch_below_threshold_is_rejected(core):
+    ...
+    assert result[&quot;rejected&quot;][0][&quot;reason&quot;] == &quot;low-confidence&quot;
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_jobs.py -q</code>
+Expected: FAIL.</p>
+<ul>
+<li>[ ] <strong>Step 3: Add contracts</strong></li>
+</ul>
+<pre><code class="language-python">@dataclass(frozen=True)
+class SchemaPatchCandidate:
+    target_id: str
+    content: str
+    keywords: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    action: str = &quot;update&quot;
+    confidence: float = 0.7
+    reason: str = &quot;&quot;
+
+class SchemaUpdater(Protocol):
+    model_id: str
+    prompt_version: str
+    def update(self, units: Sequence[SchemaUnitView],
+               candidates: Sequence[SchemaUnitView]) -&gt; list[SchemaPatchCandidate]: ...
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 4: Implement safe apply</strong></li>
+</ul>
+<p><code>apply_schema_patches</code> (<code>@_transactional</code>):
+- load target; require <code>schema_unit=1</code> and active;
+- require <code>confidence &gt;= schema_update_min_confidence</code>; <code>action in {"update","strengthen"}</code>;
+- call <code>self.write("semantic", patch.content, source={"type":"inference","trust":0.5,"tool":"schema_update"}, refs=[target_id], structured={...}, schema_unit=True, slot=target.get("slot"), ...)</code>;
+- if the write returns a new id and <code>new_id != target_id</code>, add <code>supersedes</code>/<code>superseded_by</code> refs, <code>set_valid_to(target_id, now)</code>, and add a <code>schema_link</code> of relation <code>updates</code> from new → old;
+- never mutate target <code>content</code>; log <code>schema.update</code> with old/new ids; return accepted/rejected.</p>
+<ul>
+<li>[ ] <strong>Step 5: Add job branch</strong></li>
+</ul>
+<p><code>jobs_pump</code> handles <code>schema_update_turn</code> only when <code>schema_update_enabled</code> is true. <code>run_schema_update_job</code> mirrors the link job; <code>schema_linker</code> / <code>schema_updater</code> absent → <code>not-bound</code>, no job enqueued.</p>
+<ul>
+<li>[ ] <strong>Step 6: Run tests</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_jobs.py tests/test_schema_links.py -q</code>
+Expected: pass; no update when flag off.</p>
+<ul>
+<li>[ ] <strong>Step 7: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add src/ouroboros_mem/intelligence/contracts.py src/ouroboros_mem/intelligence/schema_update.py src/ouroboros_mem/api.py src/ouroboros_mem/intelligence/fakes.py tests/test_schema_jobs.py
+git commit -m &quot;feat(schema): version host-proposed schema updates&quot;
+</code></pre>
+<hr />
+<h2 id="task-8-benchmark-evidence-expansion-and-schema-variants">Task 8: Benchmark evidence expansion and schema variants</h2>
+<p><strong>Files:</strong>
+- Modify: <code>src/ouroboros_mem/intelligence/bench.py:62-123</code>
+- Modify: <code>src/ouroboros_mem/intelligence/standard_bench.py:207-342</code>
+- Test: <code>tests/test_schema_bench.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces <code>bench.run(..., use_schema=False, evidence_map=None)</code>, <code>run_sample(..., schema_variant="none")</code>, <code>run_standard(..., schema_variants=...)</code>.
+- Consumes Task 6 <code>query_hybrid_v2</code>, Task 2 <code>source_item_ids</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong></li>
+</ul>
+<pre><code class="language-python">def test_schema_hit_is_mapped_to_raw_evidence(tmp_path):
+    core = MemoryCore(...)
+    raw = core.write(&quot;episodic&quot;, &quot;keys&quot;, src_ok)
+    unit = core.write(&quot;semantic&quot;, &quot;Evan loses keys&quot;, src_ok,
+                      structured={&quot;schema_unit&quot;: True,
+                                  &quot;source_item_ids&quot;: [raw[&quot;id&quot;]]},
+                      schema_unit=True)
+    hits = [{&quot;item&quot;: core._store.get(unit[&quot;id&quot;])}]
+    m = _case_metrics(hits, {raw[&quot;id&quot;]}, 5,
+                      evidence_map={unit[&quot;id&quot;]: [raw[&quot;id&quot;]]})
+    assert m[&quot;recall_at_5&quot;] == 1.0
+
+def test_schema_variant_keeps_baseline_db_pure(tmp_path):
+    ...
+    assert baseline_metrics[&quot;n_cases&quot;] == schema_metrics[&quot;n_cases&quot;]
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify failure</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_bench.py -q</code>
+Expected: FAIL (<code>evidence_map</code>/<code>schema_variant</code> absent).</p>
+<ul>
+<li>[ ] <strong>Step 3: Extend <code>_case_metrics</code> / <code>run</code></strong></li>
+</ul>
+<pre><code class="language-python">def _hit_evidence(hit, evidence_map):
+    sid = str(hit[&quot;item&quot;][&quot;id&quot;])
+    return set(evidence_map.get(sid, [sid])) if evidence_map else {sid}
+
+def _case_metrics(hits, gold, k, *, evidence_map=None):
+    expanded = [_hit_evidence(h, evidence_map) for h in hits[:k]]
+    top1 = 1.0 if expanded and any(gold &amp; expanded[0]) else 0.0
+    recall = len(set().union(*expanded) &amp; gold) / len(gold) if gold else None
+    mrr = next((1.0 / rank for rank, ev in enumerate(expanded, 1)
+                if gold &amp; ev), 0.0)
+</code></pre>
+<p><code>run</code> gains <code>use_schema: bool = False</code>; passes <code>use_schema=use_schema</code> to <code>query_hybrid_v2</code>; accepts <code>evidence_map</code>, adds <code>evidence_ids</code> to each per-case row.</p>
+<ul>
+<li>[ ] <strong>Step 4: Extend <code>standard_bench</code></strong></li>
+</ul>
+<p><code>run_sample</code> creates <strong>two independent DBs</strong>:</p>
+<ul>
+<li><code>sample-N-baseline.db</code>: raw turns only (no schema units);</li>
+<li><code>sample-N-schema.db</code>: raw turns + schema units + links when variant != <code>none</code>.</li>
+</ul>
+<p>For schema materialization, call <code>core.ingest_turn(turn["text"], "", extractor=schema_extractor, source=..., session=..., inline=True)</code> and use <code>raw_ids[0]</code> for the gold map; run the link job inline or pump before queries. Build <code>evidence_map</code> from every schema unit's <code>structured.source_item_ids</code>.</p>
+<p>Variants:</p>
+<pre><code class="language-python">SCHEMA_VARIANTS = {&quot;none&quot;, &quot;schema&quot;, &quot;schema_no_links&quot;, &quot;schema_no_update&quot;}
+</code></pre>
+<ul>
+<li><code>schema</code>: all mechanisms;</li>
+<li><code>schema_no_links</code>: units, no link job, no link expansion;</li>
+<li><code>schema_no_update</code>: units+links, no updater.</li>
+</ul>
+<p><code>run_standard</code> returns per-variant baseline/experiment/gate; baseline always raw-only DB.</p>
+<ul>
+<li>[ ] <strong>Step 5: Run tests</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests/test_schema_bench.py tests/test_benchmark.py tests/test_standard_bench.py -q</code>
+Expected: pass; E6 legacy tests unchanged.</p>
+<ul>
+<li>[ ] <strong>Step 6: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add src/ouroboros_mem/intelligence/bench.py src/ouroboros_mem/intelligence/standard_bench.py tests/test_schema_bench.py
+git commit -m &quot;feat(bench): map schema units to raw evidence and add ablations&quot;
+</code></pre>
+<hr />
+<h2 id="task-9-cli-host-adapter-docs-measured-gate">Task 9: CLI, host adapter docs, measured gate</h2>
+<p><strong>Files:</strong>
+- Modify: <code>scripts/bench_standard.py:1-72</code>
+- Create: <code>docs/SCHEMA_MEM_RESULTS.md</code>
+- Modify: <code>docs/MEMORY_INTELLIGENCE_ARCHITECTURE.md</code>
+- Modify: <code>docs/DESIGN.md</code></p>
+<p><strong>Interfaces:</strong>
+- Produces <code>--schema-variant</code>, <code>--schema-extractor</code> (module path), <code>--schema-limit</code>; docs and result table.
+- Consumes Tasks 1-8.</p>
+<ul>
+<li>[ ] <strong>Step 1: Add CLI flags</strong></li>
+</ul>
+<pre><code class="language-python">parser.add_argument(&quot;--schema-variant&quot;, default=&quot;none&quot;,
+                    choices=(&quot;none&quot;, &quot;schema&quot;, &quot;schema_no_links&quot;, &quot;schema_no_update&quot;))
+parser.add_argument(&quot;--schema-extractor&quot;,
+                    help=&quot;host module:Class for a schema extractor&quot;)
+parser.add_argument(&quot;--schema-linker&quot;,
+                    help=&quot;host module:Class for a schema linker&quot;)
+</code></pre>
+<p>Load the adapter by dotted path only when a schema variant is requested; otherwise do not import it.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run CLI help and a dry fake sample</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python scripts/bench_standard.py --help</code>
+Expected: new flags listed.</p>
+<ul>
+<li>[ ] <strong>Step 3: Document the model and rollback</strong></li>
+</ul>
+<p><code>docs/MEMORY_INTELLIGENCE_ARCHITECTURE.md</code> adds:</p>
+<ul>
+<li>schema units are ordinary items with <code>schema_unit=1</code>;</li>
+<li><code>schema_links</code> is a separate auditable edge table;</li>
+<li>schema retrieval is a fifth channel, off by default;</li>
+<li>updates are versioned successors, never <code>UPDATE items SET content=...</code>;</li>
+<li>rollback is <code>schema_retrieval_enabled=false</code> (vectors/links may remain).</li>
+</ul>
+<p><code>docs/DESIGN.md</code> adds the same invariants in the design vocabulary.</p>
+<ul>
+<li>[ ] <strong>Step 4: Run the real gate only after adapter exists</strong></li>
+</ul>
+<p>Commands:</p>
+<pre><code class="language-bash">PYTHONPATH=&quot;src;.&quot; python scripts/bench_standard.py \
+  --dataset locomo --path &lt;locomo10.json&gt; \
+  --limit 10 --k 5 --n-boot 1000 \
+  --schema-variant schema \
+  --schema-extractor &lt;module:Class&gt; \
+  --schema-linker &lt;module:Class&gt; \
+  --out &lt;locomo-schema.json&gt; --report &lt;locomo-schema.md&gt;
+
+PYTHONPATH=&quot;src;.&quot; python scripts/bench_standard.py \
+  --dataset longmemeval --path &lt;longmemeval.json&gt; \
+  --limit 100 --k 5 --n-boot 1000 \
+  --schema-variant schema \
+  --schema-extractor &lt;module:Class&gt; \
+  --schema-linker &lt;module:Class&gt; \
+  --out &lt;lme-schema.json&gt; --report &lt;lme-schema.md&gt;
+</code></pre>
+<p>Required output: baseline/experiment recall@5, CI, p50/p95, <code>eligible</code>; schema build token/time; <code>by_mode</code>/<code>schema</code> channel counts. Never edit thresholds after seeing results.</p>
+<ul>
+<li>[ ] <strong>Step 5: Write <code>docs/SCHEMA_MEM_RESULTS.md</code></strong></li>
+</ul>
+<p>Only measured numbers; sections: setup, LoCoMo, LongMemEval, ablations, cost, decision, rollback. If a variant is underpowered or fails, write <code>NULL</code>/<code>not eligible</code>; do not fill missing values.</p>
+<ul>
+<li>[ ] <strong>Step 6: Full suite</strong></li>
+</ul>
+<p>Run: <code>PYTHONPATH="src;." python -m pytest tests -q</code>
+Expected: pass; the exact passed count is whatever pytest prints. Do not hardcode a count in docs until the run is complete.</p>
+<ul>
+<li>[ ] <strong>Step 7: Commit</strong></li>
+</ul>
+<pre><code class="language-bash">git add scripts/bench_standard.py docs/SCHEMA_MEM_RESULTS.md docs/MEMORY_INTELLIGENCE_ARCHITECTURE.md docs/DESIGN.md
+git commit -m &quot;feat(bench): expose schema variants and document rollout&quot;
+</code></pre>
+<hr />
+<h2 id="execution-order">Execution Order</h2>
+<ol>
+<li>Task 1 (contracts) → Task 2 (persistence) → Task 3 (link store) → Task 4 (link API) → Task 5 (batch job) → Task 6 (retrieval) → Task 7 (update) → Task 8 (bench) → Task 9 (CLI/docs).</li>
+<li>Tasks 2/3 can be developed in parallel after Task 1; Task 5 depends on 3/4; Task 6 depends on 2/3.</li>
+<li>Every task ends with its own test command and commit; do not batch tasks.</li>
+</ol>
+<h2 id="default-preservation-gates">Default-Preservation Gates</h2>
+<p>After each task, run at least:</p>
+<pre><code class="language-bash">PYTHONPATH=&quot;src;.&quot; python -m pytest tests/test_defaults_unchanged.py tests/test_semantic_contracts.py -q
+</code></pre>
+<p>After Task 6, also assert:</p>
+<pre><code class="language-python">assert &quot;schema&quot; not in core.query_hybrid_v2(&quot;alpha&quot;, k=3, return_meta=True)[&quot;channels&quot;]
+</code></pre>
+<p>with <code>schema_retrieval_enabled=False</code>.</p>
+<p>After Task 8, run:</p>
+<pre><code class="language-bash">PYTHONPATH=&quot;src;.&quot; python -m pytest tests/test_standard_bench.py tests/test_schema_bench.py -q
+</code></pre>
+<h2 id="risks-and-rollbacks">Risks and Rollbacks</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Mitigation</th>
+<th>Rollback</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LLM extracts false propositions</td>
+<td>evidence gate + confidence + per-turn cap; no default</td>
+<td><code>schema_units_enabled=false</code></td>
+</tr>
+<tr>
+<td>LLM links wrong facts</td>
+<td>link confidence/reason/source rank; cap; optional <code>safe</code> filter</td>
+<td><code>schema_links_enabled=false</code></td>
+</tr>
+<tr>
+<td>Destructive update</td>
+<td>never overwrite; create successor + <code>valid_to</code>; version ledger</td>
+<td><code>schema_update_enabled=false</code></td>
+</tr>
+<tr>
+<td>Schema units crowd lexical results</td>
+<td>optional channel only; RRF; benchmark with raw-only baseline</td>
+<td><code>schema_retrieval_enabled=false</code></td>
+</tr>
+<tr>
+<td>Latency/cost</td>
+<td>batch one job per turn; async <code>jobs_pump</code>; record token/time</td>
+<td>disable flags</td>
+</tr>
+<tr>
+<td>Benchmark contamination</td>
+<td>raw-only baseline DB vs schema DB; evidence map; same gate</td>
+<td>keep existing E6 result; no default switch</td>
+</tr>
+<tr>
+<td>Migration drift</td>
+<td>additive column/table; reopen test; no drop/rename</td>
+<td>new columns harmless when flags off</td>
+</tr>
+</tbody>
+</table>
+<h2 id="self-review-checklist">Self-Review Checklist</h2>
+<ul>
+<li>[ ] Every item in <code>docs/specs/SCHEMA_MEM_BORROWING_SPEC.md</code> maps to a task.</li>
+<li>[ ] Every task has a failing test, a pass command, and a commit.</li>
+<li>[ ] No task changes a default flag.</li>
+<li>[ ] No task lets the core call an LLM/network; adapters are host-injected.</li>
+<li>[ ] No task uses <code>UPDATE items SET content=...</code> for schema updates.</li>
+<li>[ ] Benchmark tests prove raw→schema evidence expansion.</li>
+<li>[ ] The final plan does not hardcode unmeasured benchmark numbers.</li>
+</ul></main>
+</div>
+</div>
+</body>
+</html>
