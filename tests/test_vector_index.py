@@ -35,6 +35,16 @@ def test_upsert_search(mem):
     assert hits[0].score == 1.0
 
 
+def test_cache_invalidated_on_upsert_and_remove(mem):
+    idx = SqliteBruteForceIndex(mem._store, dim=4, model_id="m")
+    idx.upsert("a", [1.0, 0.0, 0.0, 0.0], model_id="m", content_hash="h", ts=0.0)
+    assert [h.item_id for h in idx.search([0.0, 0.0, 0.0, 1.0], k=5, model_id="m")] == ["a"]
+    idx.upsert("c", [0.0, 0.0, 0.0, 1.0], model_id="m", content_hash="h", ts=0.0)
+    assert [h.item_id for h in idx.search([0.0, 0.0, 0.0, 1.0], k=5, model_id="m")] == ["c", "a"]
+    idx.remove("c")
+    assert [h.item_id for h in idx.search([0.0, 0.0, 0.0, 1.0], k=5, model_id="m")] == ["a"]
+
+
 def test_model_isolation(mem):
     idx = SqliteBruteForceIndex(mem._store, dim=4, model_id="m1")
     idx.upsert("a", [1.0, 0.0, 0.0, 0.0], model_id="m1", content_hash="h", ts=0.0)

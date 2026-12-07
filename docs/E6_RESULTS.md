@@ -21,44 +21,63 @@
 
 ## Results
 
-| model | dim | baseline recall@5 | hybrid recall@5 | delta | 95% CI | baseline p95 | hybrid p95 | p95 ratio | eligible |
-|---|---:|---:|---:|---:|---|---:|---:|---:|:---:|
-| `all-minilm` | 384 | 0.1924 | 0.3805 | +0.1881 | [0.1684, 0.2067] | 59.2 ms | 237.1 ms | 4.00 | **false** |
-| `nomic-embed-text` (1-sample pilot, old runner) | 768 | 0.1815 | 0.4772 | +0.2957 | [0.2356, 0.3608] | 35.3 ms | 1301.6 ms | 36.8 | **false** |
+| run | baseline recall@5 | hybrid recall@5 | delta | 95% CI | baseline p95 | hybrid p95 | p95 ratio | eligible |
+|---|---:|---:|---:|---|---:|---:|---:|:---:|
+| E6 pre-optimization | 0.1924 | 0.3805 | +0.1881 | [0.1684, 0.2067] | 59.2 ms | 237.1 ms | 4.00 | **false** |
+| E6.1 optimized, run 1 | 0.1915 | 0.3775 | +0.1860 | [0.1665, 0.2048] | 55.6 ms | 109.6 ms | 1.972 | **true** |
+| E6.1 optimized, run 2 | 0.1921 | 0.3800 | +0.1879 | [0.1682, 0.2067] | 54.9 ms | 108.4 ms | 1.974 | **true** |
+| `nomic-embed-text` (1-sample pilot, old runner) | 0.1815 | 0.4772 | +0.2957 | [0.2356, 0.3608] | 35.3 ms | 1301.6 ms | 36.8 | **false** |
 
-Primary run: `all-minilm`, 10 samples / 1,982 labeled cases.
+Primary protocol: `all-minilm` (384 dims), 10 samples / 1,982 labeled cases.
+
+## E6.1 performance changes
+
+The pre-optimization hybrid spent ~140 ms of each query in the brute-force
+vector search: every query re-fetched every `item_vectors` row, unpacked the
+float32 blobs, and computed both vector norms. Three changes, with no ranking
+formula change:
+
+1. **Vector-row cache** — load and unpack the model's vectors once per index;
+   any `upsert()`/`remove()` invalidates the cache.
+2. **Precomputed norms + C-level dot loop** — store each vector's norm once and
+   use `sum(map(operator.mul, query, vector))`; cosine math is unchanged.
+3. **Structured-channel fast path** — skip the full item scan when the core has
+   no structured payloads; the lexical query already scans the same items.
+   The flag is `None` until the first query/write and becomes `True` on a
+   structured write.
+
+The gate is still `recall@5` CI and `p95 <= 2× baseline`; no threshold was
+loosened after seeing the first result.
 
 ## Interpretation
 
-The quality signal is real: the vector channel raises recall@5 by ~18 points
-with a CI that does not cross zero. This is the first E6 evidence that the
-semantic layer is useful rather than decorative.
+The quality signal is real: the vector channel raises recall@5 by ~18.7 points
+with a CI that does not cross zero. E6.1 removed most of the latency cost:
 
-The latency gate fails. `all-minilm` p95 is ~4× the lexical baseline; nomic is
-much slower on this CPU-only local endpoint. A 2× p95 gate is stricter than the
-current deployment path can satisfy, even with the faster model.
+| phase | p50 | p95 | p95 ratio |
+|---|---:|---:|---:|
+| E6 pre-optimization | 169.4 ms | 237.1 ms | 4.00 |
+| E6.1 optimized (run 2) | 88.5 ms | 108.4 ms | 1.974 |
+
+The nomic pilot still shows a higher ceiling but is not deployable at this
+latency: 0.4772 recall@5 vs 1,301.6 ms p95. A full nomic run was not completed.
 
 ## Decision
 
-**Keep `query_hybrid_v2` opt-in. Do not change the default.** The quality gain
-does not override the latency gate, and changing the gate after seeing the
-result would be a post-hoc threshold move.
+**Gate result: eligible=true after E6.1**, on two consecutive full LoCoMo runs.
+Quality is stable at ~+18.7 recall@5 points with a CI that excludes zero, and
+p95 is ~1.97× baseline.
 
-Next options, in order:
+**Provider default is still `use_hybrid_v2=False`.** “Eligible” means the
+mechanism may be enabled by a host that has a real embedder; it does not mean
+the default is flipped for every installation. Before flipping:
 
-1. **E6.1 performance:** reduce hybrid query latency (skip the structured scan
-   when its channel is empty, cache per-query embeddings only where the host
-   guarantees determinism, add an ANN index) and rerun the unchanged gate.
-2. **Explicit latency budget:** if the product requirement is p95 <= 250 ms,
-   write a new gate that includes an absolute budget, approve it before the next
-   run, and report both old and new gates.
-3. **Accept opt-in:** keep semantic retrieval as a per-host choice and do not
-   make it the default.
+- re-run on the target host (CPU/GPU mix and model endpoint);
+- confirm p95 stays under the host's latency budget;
+- keep the lexical path as the fail-open fallback.
 
-The model comparison also shows a quality/speed trade-off: nomic has higher
-recall on the one-sample pilot but is not deployable at this latency. A full
-nomic run was not completed; the primary decision uses the full `all-minilm`
-run.
+If the target host cannot reproduce the latency margin, keep hybrid opt-in and
+do not change the gate.
 
 ## Reproduce
 

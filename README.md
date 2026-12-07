@@ -8,7 +8,7 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5EEAD4?style=flat-square&labelColor=0B1422)](https://www.python.org/)
 [![Zero runtime dependencies](https://img.shields.io/badge/runtime%20deps-0-A78BFA?style=flat-square&labelColor=0B1422)](#design-invariants)
-[![Tests](https://img.shields.io/badge/tests-368%20passing-34D399?style=flat-square&labelColor=0B1422)](#development)
+[![Tests](https://img.shields.io/badge/tests-369%20passing-34D399?style=flat-square&labelColor=0B1422)](#development)
 [![MCP](https://img.shields.io/badge/MCP-stdio-60A5FA?style=flat-square&labelColor=0B1422)](#mcp-server)
 [![SQLite](https://img.shields.io/badge/storage-SQLite-FBBF24?style=flat-square&labelColor=0B1422)](#architecture)
 
@@ -175,7 +175,7 @@ heldout set is required before the default changes. See
 | E3 semantic line | implemented — opt-in vectors, extraction, entities, pages |
 | E4 benchmark gate | implemented — heldout adapter; default switch rejected |
 | E5 product surface | implemented — MCP CRUD, REST, export, redaction |
-| E6 real embedding benchmark | implemented — +18.8 recall@5 on LoCoMo; latency gate failed; hybrid remains opt-in |
+| E6 real embedding benchmark | implemented — +18.8 recall@5 on LoCoMo; p95 gate passed at 1.97×; hybrid remains opt-in |
 
 Not included yet: multi-tenant ACL, multimodal artifacts, graph page in the
 dashboard.
@@ -198,7 +198,7 @@ PYTHONPATH=src python -m pytest tests -q
 ```
 
 ```text
-368 passed, 3 skipped
+369 passed, 3 skipped
 ```
 
 Repository layout:
@@ -220,7 +220,7 @@ src/ouroboros_mem/
   rest.py             loopback REST API
 integrations/embeddings/  optional OpenAI-compatible embedder (host-side)
 scripts/bench_standard.py standard LoCoMo/LongMemEval benchmark
-tests/                368 tests
+tests/                369 tests
 assets/               hero, architecture, social preview
 ```
 

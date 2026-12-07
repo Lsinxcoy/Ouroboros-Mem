@@ -158,6 +158,9 @@ class MemoryCore:
         self._route_stats: dict = {"calls": 0, "channels": {}, "last": None}
         # E0-1: recall event ledger. Pure measurement; never changes ranking.
         self._recall_ledger = RecallLedger(self._store, clock=self._clock)
+        # E6.1: the structured channel scans every item; skip that scan when no
+        # item has structured payloads. None = unknown, True/False = cached.
+        self._structured_present: bool | None = None
         # E1: channel trust / derived write admission (opt-in per write).
         self._write_gate = WriteGate(self)
         # E2-4: host-driven maintenance jobs.
@@ -485,6 +488,8 @@ class MemoryCore:
         # 提到 8 位（32 bit）后同规模碰撞概率降到 0.01% 以下。
         item_id = f"M-{int(now)}-{uuid.uuid4().hex[:8]}"
         neg_flag = 1 if conflicted else (1 if (slot_val and polarity_val == -1) else 0)
+        if st:
+            self._structured_present = True
         self._store.insert({
             "id": item_id, "kind": kind, "content": content, "structured": st,
             "source_type": source["type"], "source_ref": source.get("ref"),
@@ -1770,21 +1775,30 @@ class MemoryCore:
         if vrows:
             channels.append("vector")
             rankings.append([h["item"]["id"] for h in vrows])
-        # structured exact channel (slot / structured text)
+        # structured exact channel (slot / structured text). This scan is skipped
+        # when the core has never stored a structured payload; the lexical query
+        # already scans the same items.
         toks = [t for t in str(q or "").lower().split() if t]
         srows = []
-        if toks:
-            for it in self._store.all_items(include_metric=False, exclude_archived=True,
-                                            as_of=as_of, include_invalid=False):
-                if scope is not None and str(it.get("scope") or "default") != str(scope):
-                    continue
-                blob = (str(it.get("slot") or "") + " " +
-                        json.dumps(it.get("structured") or {}, ensure_ascii=False)).lower()
-                if any(t in blob for t in toks):
-                    hit = {"item": it, "score": 1.0,
-                           "breakdown": {"structured": 1.0, "fusion": "rrf"}}
-                    srows.append(hit)
-                    by_id.setdefault(it["id"], hit)
+        if toks and self._structured_present is not False:
+            if self._structured_present is None:
+                row = self._store._conn.execute(
+                    "SELECT 1 FROM items WHERE (slot IS NOT NULL OR "
+                    "(structured IS NOT NULL AND structured NOT IN ('{}','null','')) ) "
+                    "LIMIT 1").fetchone()
+                self._structured_present = bool(row)
+            if self._structured_present:
+                for it in self._store.all_items(include_metric=False, exclude_archived=True,
+                                                as_of=as_of, include_invalid=False):
+                    if scope is not None and str(it.get("scope") or "default") != str(scope):
+                        continue
+                    blob = (str(it.get("slot") or "") + " " +
+                            json.dumps(it.get("structured") or {}, ensure_ascii=False)).lower()
+                    if any(t in blob for t in toks):
+                        hit = {"item": it, "score": 1.0,
+                               "breakdown": {"structured": 1.0, "fusion": "rrf"}}
+                        srows.append(hit)
+                        by_id.setdefault(it["id"], hit)
         if srows:
             channels.append("structured")
             rankings.append([h["item"]["id"] for h in srows[:max(k, 16)]])
