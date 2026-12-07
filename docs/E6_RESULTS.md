@@ -79,6 +79,25 @@ the default is flipped for every installation. Before flipping:
 If the target host cannot reproduce the latency margin, keep hybrid opt-in and
 do not change the gate.
 
+## Staged rollout
+
+The target host is configured for a 10% sampled rollout, not a global default:
+
+```yaml
+memory:
+  ouroboros:
+    use_hybrid_v2: true
+    hybrid_sample_rate: 0.1
+    embed_base_url: http://127.0.0.1:11434/v1
+    embed_model: all-minilm
+    embed_dim: 384
+```
+
+The provider records `mode=lexical|hybrid_v2` per prefetch, so
+`provider_observability.py --days 7` can compare hit rate and p95 by arm. A
+7-day review is scheduled; no default switch is made until the review has enough
+`hybrid_v2` events and the target host confirms the latency budget.
+
 ## Reproduce
 
 ```bash
