@@ -35,4 +35,3 @@ def test_extractor_accepts_bare_json_list():
     out = adapter.extract(IngestTurn("Hey Mel!", "", 1000.0))
     assert len(out) == 1
     assert out[0].proposition.content == "Mel is a person"
-
