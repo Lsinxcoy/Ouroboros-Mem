@@ -35,6 +35,34 @@ Long-term Conversational Knowledge*.
 
 ## Measured gate
 
+### Full LoCoMo gate — deterministic turn extractor
+
+This is a **full-dataset mechanism gate**, not an LLM-extraction-quality gate:
+all 10 LoCoMo conversations, 5,882 turns, 1,986 QA cases (1,982 labeled),
+real `all-minilm` embeddings. The schema extractor is a deterministic
+one-proposition-per-turn adapter, so the measured delta isolates the schema
+channel/units/linking path rather than a host LLM's extraction quality.
+
+| arm | recall@5 | top1 | MRR | p50 | p95 | units |
+|---|---:|---:|---:|---:|---:|---:|
+| raw baseline | 0.19287 | 0.09889 | 0.14007 | 50.75 ms | 60.66 ms | — |
+| schema units | 0.39922 | 0.24571 | 0.31708 | 338.16 ms | 446.87 ms | 5,882 |
+
+Gate result:
+
+```text
+delta recall@5 = +0.20635
+95% CI         = [0.18789, 0.22348]
+n_pairs        = 1,982
+p95 ratio      = 7.37×
+eligible       = false
+reason         = "p95 超过基线 2 倍"
+```
+
+The recall gain is large in this mechanical setup, but the schema channel is
+~7.4× slower at p95. Per the pre-registered rule, this is **not eligible** and
+must not be used to switch production defaults.
+
 ### Real-adapter smoke (LoCoMo, 10 turns)
 
 A real host-side adapter (`qwen2.5-coder:7b` via local Ollama) and a real
@@ -46,18 +74,45 @@ A real host-side adapter (`qwen2.5-coder:7b` via local Ollama) and a real
 | schema units | 1.00 | 0.50 | 0.625 | 31.98 ms | 53.25 ms | 4 |
 
 This is **not a gate run**: only 4 cases (2 labeled), and the p95 ratio is
-~6.6× baseline. The harness therefore returned `eligible=False` with
+~6.6× baseline. The harness returned `eligible=False` with
 `recall@5 delta 95% CI 跨 0` and `p95 超过基线 2 倍`.
 
-No standard-dataset full gate has been run in this workspace: the repository
-does not contain LoCoMo or LongMemEval data, and a real schema adapter needs a
-configured LLM endpoint. Therefore:
+A remote OpenAI-compatible adapter (`deepseek-v4-flash`) was also validated;
+its 10-turn batch extraction took ~50 s, so a full 5,882-turn LLM run was not
+feasible in this session.
 
-- **full-dataset recall@5 / p95 / eligible:** `NULL`
+### LongMemEval
+
+The LongMemEval file was located and its loader is covered by tests. A
+10-question deterministic smoke was run, not a full-dataset gate:
+
+| arm | recall@5 | top1 | MRR | p50 | p95 | n |
+|---|---:|---:|---:|---:|---:|---:|
+| raw baseline | 0.05 | 0.00 | 0.02 | 6.45 ms | 7.75 ms | 10 |
+| schema units | 0.25 | 0.00 | 0.145 | 38.55 ms | 48.29 ms | 10 |
+
+```text
+delta recall@5 = +0.200
+95% CI         = [0.000, 0.400]
+n_pairs        = 10
+p95 ratio      = 6.23×
+eligible       = false
+reasons        = ["recall@5 delta 95% CI 跨 0",
+                  "p95 超过基线 2 倍"]
+```
+
+This is an underpowered smoke, not a LongMemEval gate.
+
+The full-data gate status is therefore:
+
+- **LoCoMo full-data mechanical gate:** measured, `eligible=False` (above)
+- **LoCoMo full-data LLM-quality gate:** not run
+- **LongMemEval full-data gate:** not run; 10-question smoke only
 - **production default switch:** not proposed
 - **production flags:** all off
 
-The tests below prove the harness and mechanics; they are not a benchmark result.
+These results prove the harness and mechanics; they are not a production
+benchmark claim.
 
 ## Commands
 
