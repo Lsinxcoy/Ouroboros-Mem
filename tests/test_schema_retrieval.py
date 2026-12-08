@@ -57,3 +57,30 @@ def test_schema_channel_does_not_leak_cross_scope(tmp_path):
     meta = core.query_hybrid_v2("keys", k=5, scope="team-a", return_meta=True)
     ids = {h["item"]["id"] for h in meta["hits"]}
     assert b["id"] not in ids
+
+
+def test_schema_channel_prefilter_caps_scored_candidates(tmp_path, monkeypatch):
+    core = MemoryCore(str(tmp_path / "m.db"),
+                      config={"intelligence_enabled": True,
+                              "schema_units_enabled": True,
+                              "schema_retrieval_enabled": True,
+                              "schema_scan_max": 2},
+                      clock=lambda: 1000.0)
+    core.bind_intelligence(embedder=FakeEmbedder(dim=8))
+    for index in range(10):
+        _unit(core, f"target fact {index}", keywords=("target",))
+
+    import ouroboros_mem.api as api
+    seen = []
+    real_score_items = api.score_items
+
+    def spy(query, items, **kwargs):
+        seen.append(len(items))
+        return real_score_items(query, items, **kwargs)
+
+    monkeypatch.setattr(api, "score_items", spy)
+    hits = core._schema_channel("target fact", k=2, as_of=None, scope=None,
+                                safe=True, use_schema=True)
+    assert seen, "schema channel never scored a candidate set"
+    assert max(seen) <= 2
+    assert hits

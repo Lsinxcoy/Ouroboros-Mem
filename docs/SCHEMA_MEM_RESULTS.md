@@ -28,10 +28,16 @@ Long-term Conversational Knowledge*.
   "schema_link_min_confidence": 0.6,
   "schema_retrieval_enabled": False,
   "schema_retrieval_weight": 0.10,
+  "schema_scan_max": 8,
+  "schema_expand_seeds": 4,
   "schema_update_enabled": False,
   "schema_update_min_confidence": 0.7,
 }
 ```
+
+The last retrieval optimization adds a bigram inverted index, a unit/index
+cache, SQL-side schema exclusion for raw channels, and bounded candidate/link
+scanning. It is opt-in with the rest of the schema flags.
 
 ## Measured gate
 
@@ -45,23 +51,25 @@ channel/units/linking path rather than a host LLM's extraction quality.
 
 | arm | recall@5 | top1 | MRR | p50 | p95 | units |
 |---|---:|---:|---:|---:|---:|---:|
-| raw baseline | 0.19287 | 0.09889 | 0.14007 | 50.75 ms | 60.66 ms | — |
-| schema units | 0.39922 | 0.24571 | 0.31708 | 338.16 ms | 446.87 ms | 5,882 |
+| raw baseline | 0.19151 | 0.09637 | 0.13739 | 59.33 ms | 72.56 ms | — |
+| schema units | 0.34290 | 0.18920 | 0.25762 | 134.79 ms | 167.39 ms | 5,882 |
 
 Gate result:
 
 ```text
-delta recall@5 = +0.20635
-95% CI         = [0.18789, 0.22348]
+delta recall@5 = +0.15139
+95% CI         = [0.13252, 0.16823]
 n_pairs        = 1,982
-p95 ratio      = 7.37×
+p95 ratio      = 2.31×
 eligible       = false
 reason         = "p95 超过基线 2 倍"
 ```
 
-The recall gain is large in this mechanical setup, but the schema channel is
-~7.4× slower at p95. Per the pre-registered rule, this is **not eligible** and
-must not be used to switch production defaults.
+This run uses the optimized schema channel (`schema_scan_max=8`,
+`schema_expand_seeds=4`, cached index, SQL-side exclusion). It reduced p95
+from 446.87 ms to 167.39 ms (~62% lower) and kept a large recall delta, but the
+pre-registered p95 rule still fails. The optimization therefore does **not**
+authorize a production default switch.
 
 ### Real-adapter smoke (LoCoMo, 10 turns)
 

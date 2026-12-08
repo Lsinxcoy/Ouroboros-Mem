@@ -24,7 +24,7 @@ from .jobs import JobQueue
 from .procedure_executor import collect_procedure_probes
 from .provenance import ProvenanceLedger
 from .queue import ImportanceQueue
-from .retrieval import score_items, violation_of, rrf_fuse, unit_rows
+from .retrieval import score_items, violation_of, rrf_fuse, unit_rows, _bigrams
 from .store import HEBBIAN_ETA, HEBBIAN_LAMBDA, EDGE_W_CAP
 from .taxonomy import resolve_taxonomy, MEMORY_TIERS
 from .guards import safe_context, write_guard
@@ -164,6 +164,12 @@ class MemoryCore:
         # E6.1: the structured channel scans every item; skip that scan when no
         # item has structured payloads. None = unknown, True/False = cached.
         self._structured_present: bool | None = None
+        # Schema-Mem: one-entry inverted-index cache for the optional schema
+        # channel. Keyed by scope/as_of/safe and the item count (any write
+        # changes it); the active unit set is fetched once per key.
+        self._schema_index_cache = None
+        self._schema_units_cache = None
+        self._schema_units_key = None
         # E1: channel trust / derived write admission (opt-in per write).
         self._write_gate = WriteGate(self)
         # E2-4: host-driven maintenance jobs.
@@ -1982,27 +1988,68 @@ class MemoryCore:
                 else bool(self._slot("schema_retrieval_enabled", False)))
         if not flag:
             return []
-        units = self._store.schema_unit_items(scope=scope, as_of=as_of, safe=safe)
-        if not units:
+        units_key = (scope, as_of, safe, self._store.count())
+        if self._schema_units_key == units_key and self._schema_units_cache is not None:
+            units, index, prepared = self._schema_units_cache
+        else:
+            units = self._store.schema_unit_items(scope=scope, as_of=as_of, safe=safe)
+            if not units:
+                self._schema_units_key = units_key
+                self._schema_units_cache = (units, {}, {})
+                return []
+            # Candidate prefilter: build a bigram inverted index over the same
+            # blob that score_items() sees. A unit can only have relevance > 0
+            # if at least one query bigram is in this index, so this is not a
+            # heuristic truncation—only units with zero lexical overlap are
+            # skipped.
+            index: dict[str, list[str]] = {}
+            prepared: dict[str, dict] = {}
+            for it in units:
+                st = it.get("structured") or {}
+                schema = st.get("schema") or {}
+                blob = " ".join(
+                    [
+                        str(it.get("content") or ""),
+                        " ".join(str(x) for x in (schema.get("keywords") or [])),
+                        " ".join(str(x) for x in (schema.get("tags") or [])),
+                    ]
+                ).strip()
+                if not blob:
+                    continue
+                iid = str(it["id"])
+                clone = dict(it)
+                clone["content"] = blob
+                # Precompute the packed candidate bigrams once. Without this,
+                # score_items() calls normalize()+_bigrams() for every unit on
+                # every query, which dominated the schema p95.
+                clone["content_bg"] = Store.encode_bigrams(blob)
+                prepared[iid] = clone
+                for term in _bigrams(normalize(blob)):
+                    index.setdefault(term, []).append(iid)
+            self._schema_units_key = units_key
+            self._schema_units_cache = (units, index, prepared)
+        if not prepared:
             return []
+        q_terms = _bigrams(normalize(q))
+        if not q_terms:
+            return []
+        counts: dict[str, int] = {}
+        for term in q_terms:
+            for iid in index.get(term, ()):
+                counts[iid] = counts.get(iid, 0) + 1
+        if not counts:
+            return []
+        scan_max = int(self._slot("schema_scan_max", 8))
+        ranked_ids = sorted(counts, key=lambda iid: (-counts[iid], iid))
+        if scan_max > 0:
+            ranked_ids = ranked_ids[:scan_max]
         originals = {str(it["id"]): it for it in units}
-        scored = []
-        for it in units:
-            st = it.get("structured") or {}
-            schema = st.get("schema") or {}
-            blob = " ".join([str(it.get("content") or ""),
-                             " ".join(str(x) for x in (schema.get("keywords") or [])),
-                             " ".join(str(x) for x in (schema.get("tags") or []))]).strip()
-            if not blob:
-                continue
-            clone = dict(it)
-            clone["content"] = blob
-            clone["content_bg"] = None
-            scored.append(clone)
+        scored = [prepared[iid] for iid in ranked_ids if iid in prepared]
         if not scored:
             return []
         hits = score_items(q, scored, now=self._clock())
-        seed_ids = [str(h["item"]["id"]) for h in hits[:max(int(k), 8)]]
+        seed_ids = [str(h["item"]["id"]) for h in
+                    hits[:min(max(int(k), 8), int(self._slot("schema_expand_seeds", 4)))]]
         out = []
         seen = set()
         for hit in hits:
@@ -2063,9 +2110,17 @@ class MemoryCore:
         w = {"lexical": 0.40, "vector": 0.40, "structured": 0.10, "graph": 0.10}
         if isinstance(weights, dict):
             w.update({str(x): float(y) for x, y in weights.items()})
+        # When the schema channel is active, schema units are a second view of
+        # the same raw turns. Keep them out of the lexical/structured/vector
+        # channels so a query does not scan ~2× the rows; the schema channel
+        # reads them separately.
+        schema_on = (bool(use_schema) if use_schema is not None
+                     else bool(self._slot("schema_retrieval_enabled", False)))
+        scan_filters = {"schema_unit": 0} if schema_on else None
         channels, rankings, by_id = [], [], {}
         lexical = self.query(q, k=max(k, 16), as_of=as_of, scope=scope,
-                             safe=safe, track=False, record_event=False)
+                             safe=safe, track=False, record_event=False,
+                             filters=scan_filters)
         if lexical:
             channels.append("lexical")
             rankings.append([h["item"]["id"] for h in lexical])
@@ -2092,6 +2147,8 @@ class MemoryCore:
             it = self._active(vh.item_id, as_of=as_of, scope=scope, safe=safe)
             if it is None:
                 continue
+            if schema_on and int(it.get("schema_unit") or 0):
+                continue
             meta = self._store._conn.execute(
                 "SELECT content_hash FROM item_vectors WHERE item_id=? AND model_id=?",
                 (vh.item_id, self._embedder.spec.model_id)).fetchone()
@@ -2109,17 +2166,22 @@ class MemoryCore:
         # already scans the same items.
         toks = [t for t in str(q or "").lower().split() if t]
         srows = []
-        if toks and self._structured_present is not False:
+        if toks and self._structured_present is not False and not schema_on:
             if self._structured_present is None:
-                row = self._store._conn.execute(
-                    "SELECT 1 FROM items WHERE (slot IS NOT NULL OR "
-                    "(structured IS NOT NULL AND structured NOT IN ('{}','null','')) ) "
-                    "LIMIT 1").fetchone()
+                sql = ("SELECT 1 FROM items WHERE (slot IS NOT NULL OR "
+                       "(structured IS NOT NULL AND structured NOT IN ('{}','null','')) )")
+                if schema_on:
+                    sql += " AND schema_unit=0"
+                sql += " LIMIT 1"
+                row = self._store._conn.execute(sql).fetchone()
                 self._structured_present = bool(row)
             if self._structured_present:
                 for it in self._store.all_items(include_metric=False, exclude_archived=True,
-                                                as_of=as_of, include_invalid=False):
+                                                as_of=as_of, include_invalid=False,
+                                                schema_unit=(0 if schema_on else None)):
                     if scope is not None and str(it.get("scope") or "default") != str(scope):
+                        continue
+                    if schema_on and int(it.get("schema_unit") or 0):
                         continue
                     blob = (str(it.get("slot") or "") + " " +
                             json.dumps(it.get("structured") or {}, ensure_ascii=False)).lower()
@@ -2374,12 +2436,14 @@ class MemoryCore:
             # 不会悄悄覆盖审计脚本里显式指定的 levels（那样 check 就测不到真东西）。
             _lv = str(self._slot("retrieval_levels", "item+chunk"))
             levels = ("item", "chunk") if _lv == "item+chunk" else ("item",)
+        f = filters or {}
         if "item" in levels:
             # 归档过滤下推到 SQL，走 ix_items_tier
             rows.extend(self._store.all_items(include_metric=False,
                                               exclude_archived=True,
                                               as_of=as_of if as_of is not None else now,
-                                              include_invalid=include_invalid))
+                                              include_invalid=include_invalid,
+                                              schema_unit=f.get("schema_unit")))
         # 巩固把原 item 降为 archived（P2 §M5 ③），所以摘要必须可检索，
         # 否则「压完就查不到」——那是删记忆，不是巩固。
         if "chunk" in levels:
@@ -2387,7 +2451,6 @@ class MemoryCore:
                 as_of=as_of if as_of is not None else now,
                 include_invalid=include_invalid,
                 scope=scope))
-        f = filters or {}
         if scope is not None and not share:
             rows = [r for r in rows if str(r.get("scope") or "default") == str(scope)]
         elif scope is not None and share:
@@ -2408,7 +2471,10 @@ class MemoryCore:
                 else:
                     rows = [r for r in rows if str(r.get(_tax_key)) == str(_want)]
         if f.get("source_type") is not None:
-            rows = [r for r in rows if r["source_type"] == f["source_type"]]
+            rows = [r for r in rows if str(r["source_type"]) == str(f["source_type"])]
+        if f.get("schema_unit") is not None:
+            want = bool(f["schema_unit"])
+            rows = [r for r in rows if bool(int(r.get("schema_unit") or 0)) == want]
         # E1-3: explicit skill_kind filter; procedure network excludes factual
         # skills by default (legacy NULL rows remain retrievable).
         if f.get("skill_kind") is not None:

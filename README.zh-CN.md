@@ -8,7 +8,7 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5EEAD4?style=flat-square&labelColor=0B1422)](https://www.python.org/)
 [![零运行时依赖](https://img.shields.io/badge/runtime%20deps-0-A78BFA?style=flat-square&labelColor=0B1422)](#设计不变量)
-[![测试](https://img.shields.io/badge/tests-400%20passing-34D399?style=flat-square&labelColor=0B1422)](#开发)
+[![测试](https://img.shields.io/badge/tests-401%20passing-34D399?style=flat-square&labelColor=0B1422)](#开发)
 [![CI](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml/badge.svg)](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml)
 [![许可证](https://img.shields.io/badge/license-MIT-34D399?style=flat-square&labelColor=0B1422)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio-60A5FA?style=flat-square&labelColor=0B1422)](#mcp-server)
@@ -189,7 +189,7 @@ PYTHONPATH=src python -m pytest tests -q
 ```
 
 ```text
-400 passed, 3 skipped
+401 passed, 3 skipped
 ```
 
 仓库结构：
@@ -211,7 +211,7 @@ src/ouroboros_mem/
   rest.py             loopback REST API
 integrations/embeddings/  可选 OpenAI-compatible embedder（宿主侧）
 scripts/bench_standard.py 标准 LoCoMo/LongMemEval 基准
-tests/                400 项测试
+tests/                401 项测试
 assets/               hero、architecture、social preview
 ```
 

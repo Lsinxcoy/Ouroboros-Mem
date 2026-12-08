@@ -354,18 +354,23 @@ class Store:
     def all_items(self, include_metric: bool = True,
                   exclude_archived: bool = False,
                   as_of: float | None = None,
-                  include_invalid: bool = False) -> list[dict]:
+                  include_invalid: bool = False,
+                  schema_unit: bool | None = None) -> list[dict]:
         """取条目。
 
         `exclude_archived` 必须下推到 SQL，而不是取回 Python 再过滤：
         A6 的延迟瓶颈就是「把 10k 行全搬进内存，其中一半是归档行，
         再在 Python 里丢掉」——索引 `ix_items_tier` 只有在 WHERE 里才用得上。
+        `schema_unit` 同理：schema 通道开启时，词法/结构化通道不应把第二视图
+        的 schema 行也搬回来再过滤。
         """
         conds = []
         if not include_metric:
             conds.append("kind != 'metric'")
         if exclude_archived:
             conds.append("tier != 'archived'")
+        if schema_unit is not None:
+            conds.append("schema_unit = " + ("1" if schema_unit else "0"))
         # T82：时点可见性（`2501.13956`）——只返回 as_of 时点有效的事实。
         if not include_invalid:
             at = float(as_of) if as_of is not None else None
