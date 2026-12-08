@@ -35,11 +35,25 @@ Long-term Conversational Knowledge*.
 
 ## Measured gate
 
-No standard-dataset gate has been run in this workspace: the repository does not
-contain LoCoMo or LongMemEval data, and a real schema adapter needs a configured
-LLM endpoint. Therefore:
+### Real-adapter smoke (LoCoMo, 10 turns)
 
-- **recall@5 / p95 / eligible:** `NULL`
+A real host-side adapter (`qwen2.5-coder:7b` via local Ollama) and a real
+`all-minilm` embedder were used on the first 10 turns of LoCoMo `conv-26`:
+
+| arm | recall@5 | top1 | MRR | p50 | p95 | units |
+|---|---:|---:|---:|---:|---:|---:|
+| raw baseline | 0.50 | 0.00 | 0.25 | 7.53 ms | 8.07 ms | — |
+| schema units | 1.00 | 0.50 | 0.625 | 31.98 ms | 53.25 ms | 4 |
+
+This is **not a gate run**: only 4 cases (2 labeled), and the p95 ratio is
+~6.6× baseline. The harness therefore returned `eligible=False` with
+`recall@5 delta 95% CI 跨 0` and `p95 超过基线 2 倍`.
+
+No standard-dataset full gate has been run in this workspace: the repository
+does not contain LoCoMo or LongMemEval data, and a real schema adapter needs a
+configured LLM endpoint. Therefore:
+
+- **full-dataset recall@5 / p95 / eligible:** `NULL`
 - **production default switch:** not proposed
 - **production flags:** all off
 

@@ -24,3 +24,15 @@ def test_linker_returns_only_supplied_candidate_ids():
         '"confidence":0.9,"reason":"unknown"}]}')
     links = adapter.link(units, candidates)
     assert [link.to_id for link in links] == ["M-b"]
+
+
+def test_extractor_accepts_bare_json_list():
+    from integrations.schema.openai_schema import OpenAISchemaExtractor
+    adapter = OpenAISchemaExtractor(base_url="http://127.0.0.1:1", model="x")
+    adapter._chat = lambda messages: (
+        '[{"content":"Mel is a person","evidence":"Hey Mel!",'
+        '"confidence":0.9,"keywords":["Mel"],"tags":["person"]}]')
+    out = adapter.extract(IngestTurn("Hey Mel!", "", 1000.0))
+    assert len(out) == 1
+    assert out[0].proposition.content == "Mel is a person"
+

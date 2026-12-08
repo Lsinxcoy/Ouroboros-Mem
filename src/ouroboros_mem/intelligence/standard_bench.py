@@ -21,6 +21,7 @@ from typing import Iterable, Sequence
 
 from ..api import MemoryCore
 from .bench import compare, run
+from .contracts import IngestTurn
 
 
 @dataclass
@@ -303,6 +304,18 @@ def _schema_evidence_map(core: MemoryCore) -> dict[str, list[str]]:
     return out
 
 
+class _StaticExtractor:
+    """Replay a pre-computed candidate list for one turn."""
+    def __init__(self, candidates, *, model_id: str = "", prompt_version: str = ""):
+        self._candidates = list(candidates or [])
+        self.model_id = model_id
+        self.prompt_version = prompt_version
+
+    def extract(self, turn):
+        return list(self._candidates)
+
+
+
 def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
                        split: str, n_boot: int, schema_variant: str,
                        schema_extractor, schema_linker) -> dict:
@@ -329,11 +342,24 @@ def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
             raise RuntimeError(f"baseline index failed: {baseline_index['error']}")
 
         schema_map: dict[str, str] = {}
-        for turn in sample.turns:
+        if hasattr(schema_extractor, "extract_many"):
+            batch_turns = [IngestTurn(
+                f"[{t['id']}] {t['text']}", "", float(t.get("ts") or 0.0))
+                for t in sample.turns]
+            precomputed = schema_extractor.extract_many(batch_turns, batch_size=10)
+        else:
+            precomputed = None
+        for index, turn in enumerate(sample.turns):
             content = f"[{turn['id']}] {turn['text']}"
             source = {"type": "interaction", "ref": turn["id"], "trust": 0.9,
                       "session": turn.get("session")}
-            res = schema_core.ingest_turn(content, "", extractor=schema_extractor,
+            extractor = schema_extractor
+            if precomputed is not None:
+                extractor = _StaticExtractor(
+                    precomputed.get(index, []),
+                    model_id=str(getattr(schema_extractor, "model_id", "") or ""),
+                    prompt_version=str(getattr(schema_extractor, "prompt_version", "") or ""))
+            res = schema_core.ingest_turn(content, "", extractor=extractor,
                                           source=source, session_id=turn.get("session"),
                                           inline=True)
             raw_ids = res.get("raw_ids") or []

@@ -107,26 +107,7 @@ class OpenAISchemaExtractor:
         if self.backoff > 0:
             time.sleep(self.backoff * (2 ** attempt))
 
-    def extract(self, turn: IngestTurn) -> list[MemoryCandidate]:
-        prompt = (
-            "Extract fact-level propositions from the dialogue. Return JSON only: "
-            '{"propositions":[{"content":str,"evidence":str,"confidence":0-1,'
-            '"keywords":[str],"tags":[str],"predicate":str|null,'
-            '"arguments":[str],"source_span":[start,end]|null}]}. '
-            "content must be a normalized fact; evidence must be a verbatim substring "
-            "of the dialogue; keep keywords as noun phrases/time expressions."
-        )
-        messages = [{"role": "system", "content": prompt},
-                    {"role": "user", "content": f"timestamp={turn.ts}\n"
-                                                f"user: {turn.user_text}\n"
-                                                f"assistant: {turn.assistant_text}"}]
-        try:
-            raw = self._chat(messages)
-            obj = json.loads(_strip_fence(raw))
-            rows = obj.get("propositions") if isinstance(obj, dict) else None
-        except Exception as exc:  # noqa: BLE001 — malformed host output is a skip
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+    def _candidates_from_rows(self, rows) -> list[MemoryCandidate]:
         if not isinstance(rows, list):
             self.last_error = "propositions-not-list"
             return []
@@ -147,8 +128,12 @@ class OpenAISchemaExtractor:
             tags = tuple(str(x) for x in (row.get("tags") or []) if str(x).strip())
             arguments = tuple(str(x) for x in (row.get("arguments") or []) if str(x).strip())
             span = row.get("source_span")
-            source_span = (tuple(int(x) for x in span)
-                           if isinstance(span, list) and len(span) == 2 else None)
+            source_span = None
+            if isinstance(span, list) and len(span) == 2:
+                try:
+                    source_span = (int(span[0]), int(span[1]))
+                except (TypeError, ValueError):
+                    source_span = None
             predicate = row.get("predicate")
             out.append(MemoryCandidate(
                 kind="semantic", content=content, evidence=evidence,
@@ -158,6 +143,72 @@ class OpenAISchemaExtractor:
                     predicate=(str(predicate) if predicate is not None else None),
                     arguments=arguments, source_span=source_span)))
         return out
+
+    def extract_many(self, turns: Sequence[IngestTurn],
+                     *, batch_size: int = 10) -> dict[int, list[MemoryCandidate]]:
+        """Batch extraction for benchmark runs; returns index -> candidates."""
+        if not turns:
+            return {}
+        size = max(1, int(batch_size))
+        out: dict[int, list[MemoryCandidate]] = {}
+        for start in range(0, len(turns), size):
+            batch = turns[start:start + size]
+            rows = [{"id": start + i, "user": str(t.user_text or ""),
+                     "assistant": str(t.assistant_text or "")}
+                    for i, t in enumerate(batch)]
+            messages = [
+                {"role": "system", "content": (
+                    "Extract fact-level propositions from each turn. Return JSON only: "
+                    '{"turns":[{"id":int,"propositions":[{"content":str,'
+                    '"evidence":str,"confidence":0-1,"keywords":[str],'
+                    '"tags":[str],"predicate":str|null,"arguments":[str],'
+                    '"source_span":[start,end]|null}]}]}. '
+                    "Evidence must be a verbatim substring of that turn.")},
+                {"role": "user", "content": json.dumps({"turns": rows}, ensure_ascii=False)},
+            ]
+            try:
+                raw = self._chat(messages)
+                obj = json.loads(_strip_fence(raw))
+                groups = (obj.get("turns") if isinstance(obj, dict) else obj)
+            except Exception as exc:  # noqa: BLE001
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                continue
+            if not isinstance(groups, list):
+                self.last_error = "turns-not-list"
+                continue
+            for group in groups:
+                if not isinstance(group, dict):
+                    continue
+                try:
+                    idx = int(group.get("id"))
+                except (TypeError, ValueError):
+                    continue
+                if start <= idx < start + len(batch):
+                    out[idx] = self._candidates_from_rows(group.get("propositions") or [])
+        return out
+
+    def extract(self, turn: IngestTurn) -> list[MemoryCandidate]:
+        prompt = (
+            "Extract fact-level propositions from the dialogue. Return JSON only: "
+            '{"propositions":[{"content":str,"evidence":str,"confidence":0-1,'
+            '"keywords":[str],"tags":[str],"predicate":str|null,'
+            '"arguments":[str],"source_span":[start,end]|null}]}. '
+            "content must be a normalized fact; evidence must be a verbatim substring "
+            "of the dialogue; keep keywords as noun phrases/time expressions."
+        )
+        messages = [{"role": "system", "content": prompt},
+                    {"role": "user", "content": f"timestamp={turn.ts}\n"
+                                                f"user: {turn.user_text}\n"
+                                                f"assistant: {turn.assistant_text}"}]
+        try:
+            raw = self._chat(messages)
+            obj = json.loads(_strip_fence(raw))
+            rows = (obj.get("propositions") if isinstance(obj, dict) else obj)
+        except Exception as exc:  # noqa: BLE001 — malformed host output is a skip
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            return []
+        return self._candidates_from_rows(rows)
+
 
 
 class OpenAISchemaLinker:
@@ -250,7 +301,7 @@ class OpenAISchemaLinker:
         try:
             raw = self._chat(messages)
             obj = json.loads(_strip_fence(raw))
-            rows = obj.get("links") if isinstance(obj, dict) else None
+            rows = (obj.get("links") if isinstance(obj, dict) else obj)
         except Exception as exc:  # noqa: BLE001
             self.last_error = f"{type(exc).__name__}: {exc}"
             return []
