@@ -6,6 +6,7 @@ import os
 import time
 import uuid
 from functools import wraps
+from concurrent.futures import ThreadPoolExecutor
 
 # 被取代的正面陈述在检索里降权到这个倍数。**拍的数**（E-17 ❌）：
 # 依据只给了方向（`2603.14517` supersede、`2601.02553` 反纯累加），没给幅度。
@@ -2118,6 +2119,13 @@ class MemoryCore:
                      else bool(self._slot("schema_retrieval_enabled", False)))
         scan_filters = {"schema_unit": 0} if schema_on else None
         channels, rankings, by_id = [], [], {}
+        # Embedding is an external HTTP call; run it concurrently with the
+        # lexical scan instead of serializing both. Does not change ranking.
+        embed_pool = None
+        embed_future = None
+        if self._embedder is not None:
+            embed_pool = ThreadPoolExecutor(max_workers=1)
+            embed_future = embed_pool.submit(self._embedder.embed, [str(q or "")])
         lexical = self.query(q, k=max(k, 16), as_of=as_of, scope=scope,
                              safe=safe, track=False, record_event=False,
                              filters=scan_filters)
@@ -2128,7 +2136,8 @@ class MemoryCore:
                 by_id.setdefault(h["item"]["id"], h)
         vector_hits = []
         try:
-            qv = self._embedder.embed([str(q or "")])[0]
+            qv = (embed_future.result()[0] if embed_future is not None
+                  else self._embedder.embed([str(q or "")])[0])
             vi = self._vector()
             if vi is not None:
                 vector_hits = vi.search(qv, k=max(k * 2, 16),
@@ -2142,6 +2151,9 @@ class MemoryCore:
             except Exception:
                 pass
             vector_hits = []
+        finally:
+            if embed_pool is not None:
+                embed_pool.shutdown(wait=False)
         vrows = []
         for vh in vector_hits:
             it = self._active(vh.item_id, as_of=as_of, scope=scope, safe=safe)

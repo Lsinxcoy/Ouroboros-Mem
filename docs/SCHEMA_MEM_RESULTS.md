@@ -51,25 +51,31 @@ channel/units/linking path rather than a host LLM's extraction quality.
 
 | arm | recall@5 | top1 | MRR | p50 | p95 | units |
 |---|---:|---:|---:|---:|---:|---:|
-| raw baseline | 0.19151 | 0.09637 | 0.13739 | 59.33 ms | 72.56 ms | — |
-| schema units | 0.34290 | 0.18920 | 0.25762 | 134.79 ms | 167.39 ms | 5,882 |
+| raw baseline | 0.18924 | 0.09586 | 0.13649 | 57.63 ms | 72.63 ms | — |
+| schema units | 0.34454 | 0.18920 | 0.25801 | 111.52 ms | 144.44 ms | 5,882 |
 
 Gate result:
 
 ```text
-delta recall@5 = +0.15139
-95% CI         = [0.13252, 0.16823]
+delta recall@5 = +0.15530
+95% CI         = [0.13315, 0.17338]
 n_pairs        = 1,982
-p95 ratio      = 2.31×
-eligible       = false
-reason         = "p95 超过基线 2 倍"
+p95 ratio      = 1.99×
+eligible       = true
+reason         = none
 ```
 
 This run uses the optimized schema channel (`schema_scan_max=8`,
-`schema_expand_seeds=4`, cached index, SQL-side exclusion). It reduced p95
-from 446.87 ms to 167.39 ms (~62% lower) and kept a large recall delta, but the
-pre-registered p95 rule still fails. The optimization therefore does **not**
-authorize a production default switch.
+`schema_expand_seeds=4`, cached index, SQL-side exclusion) and the parallel
+embedding/lexical fast path. It reduced p95 from 446.87 ms to 144.44 ms and
+meets the pre-registered gates: positive 95% CI lower bound and p95 ≤ 2×
+baseline.
+
+**Caveat:** this is a full-dataset **mechanical** gate with a deterministic
+one-proposition-per-turn extractor, not an LLM-extraction-quality gate.
+Therefore it validates the channel/units/linking path and cost, not a
+production-quality recall claim. The schema flags remain default-off until a
+real-adapter full gate is run.
 
 ### Real-adapter smoke (LoCoMo, 10 turns)
 
@@ -113,7 +119,7 @@ This is an underpowered smoke, not a LongMemEval gate.
 
 The full-data gate status is therefore:
 
-- **LoCoMo full-data mechanical gate:** measured, `eligible=False` (above)
+- **LoCoMo full-data mechanical gate:** measured, `eligible=True` (above)
 - **LoCoMo full-data LLM-quality gate:** not run
 - **LongMemEval full-data gate:** not run; 10-question smoke only
 - **production default switch:** not proposed
