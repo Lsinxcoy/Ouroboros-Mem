@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Mapping, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -40,7 +41,8 @@ class OpenAISchemaExtractor:
 
     def __init__(self, *, base_url: str, model: str, api_key: str | None = None,
                  timeout: float = 45.0, max_retries: int = 2,
-                 backoff: float = 0.25, prompt_version: str = "schema-v1") -> None:
+                 backoff: float = 0.25, prompt_version: str = "schema-v1",
+                 concurrency: int = 1) -> None:
         base = str(base_url or "").strip().rstrip("/")
         if not base:
             raise ValueError("base_url is required")
@@ -53,6 +55,7 @@ class OpenAISchemaExtractor:
         self.max_retries = max(0, int(max_retries))
         self.backoff = max(0.0, float(backoff))
         self.prompt_version = str(prompt_version or "schema-v1")
+        self.concurrency = max(1, int(concurrency))
         self._endpoint = base if base.endswith("/chat/completions") else base + "/chat/completions"
         self.last_error = ""
 
@@ -66,6 +69,7 @@ class OpenAISchemaExtractor:
             timeout=float(values.get("OURO_SCHEMA_TIMEOUT", "45")),
             max_retries=int(values.get("OURO_SCHEMA_MAX_RETRIES", "2")),
             prompt_version=values.get("OURO_SCHEMA_PROMPT_VERSION", "schema-v1"),
+            concurrency=int(values.get("OURO_SCHEMA_CONCURRENCY", "1")),
         )
 
     def _chat(self, messages: list[dict]) -> str:
@@ -145,14 +149,16 @@ class OpenAISchemaExtractor:
         return out
 
     def extract_many(self, turns: Sequence[IngestTurn],
-                     *, batch_size: int = 10) -> dict[int, list[MemoryCandidate]]:
+                     *, batch_size: int = 10,
+                     concurrency: int | None = None) -> dict[int, list[MemoryCandidate]]:
         """Batch extraction for benchmark runs; returns index -> candidates."""
         if not turns:
             return {}
         size = max(1, int(batch_size))
-        out: dict[int, list[MemoryCandidate]] = {}
-        for start in range(0, len(turns), size):
-            batch = turns[start:start + size]
+        workers = max(1, int(concurrency if concurrency is not None
+                          else getattr(self, "concurrency", 1)))
+
+        def one(start: int, batch: Sequence[IngestTurn]) -> dict[int, list[MemoryCandidate]]:
             rows = [{"id": start + i, "user": str(t.user_text or ""),
                      "assistant": str(t.assistant_text or "")}
                     for i, t in enumerate(batch)]
@@ -166,16 +172,17 @@ class OpenAISchemaExtractor:
                     "Evidence must be a verbatim substring of that turn.")},
                 {"role": "user", "content": json.dumps({"turns": rows}, ensure_ascii=False)},
             ]
+            batch_out: dict[int, list[MemoryCandidate]] = {}
             try:
                 raw = self._chat(messages)
                 obj = json.loads(_strip_fence(raw))
                 groups = (obj.get("turns") if isinstance(obj, dict) else obj)
             except Exception as exc:  # noqa: BLE001
                 self.last_error = f"{type(exc).__name__}: {exc}"
-                continue
+                return batch_out
             if not isinstance(groups, list):
                 self.last_error = "turns-not-list"
-                continue
+                return batch_out
             for group in groups:
                 if not isinstance(group, dict):
                     continue
@@ -184,7 +191,24 @@ class OpenAISchemaExtractor:
                 except (TypeError, ValueError):
                     continue
                 if start <= idx < start + len(batch):
-                    out[idx] = self._candidates_from_rows(group.get("propositions") or [])
+                    batch_out[idx] = self._candidates_from_rows(
+                        group.get("propositions") or [])
+            return batch_out
+
+        out: dict[int, list[MemoryCandidate]] = {}
+        batches = [(start, turns[start:start + size])
+                   for start in range(0, len(turns), size)]
+        if workers <= 1 or len(batches) <= 1:
+            for start, batch in batches:
+                out.update(one(start, batch))
+            return out
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(one, start, batch) for start, batch in batches]
+            for future in futures:
+                try:
+                    out.update(future.result())
+                except Exception as exc:  # noqa: BLE001
+                    self.last_error = f"{type(exc).__name__}: {exc}"
         return out
 
     def extract(self, turn: IngestTurn) -> list[MemoryCandidate]:

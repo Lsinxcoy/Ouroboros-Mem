@@ -92,8 +92,34 @@ This is **not a gate run**: only 4 cases (2 labeled), and the p95 ratio is
 `recall@5 delta 95% CI 跨 0` and `p95 超过基线 2 倍`.
 
 A remote OpenAI-compatible adapter (`deepseek-v4-flash`) was also validated;
-its 10-turn batch extraction took ~50 s, so a full 5,882-turn LLM run was not
-feasible in this session.
+its 10-turn sequential batch extraction took ~50 s. With concurrent batches
+(`concurrency=8`), a 419-turn sample completed in ~7.3 minutes.
+
+### Real-adapter sample (LoCoMo conv-26, 419 turns)
+
+Real `deepseek-v4-flash` extraction (`batch_size=10`, `concurrency=8`),
+real `all-minilm` embedding, deterministic fake linker:
+
+| arm | recall@5 | top1 | MRR | p50 | p95 | units |
+|---|---:|---:|---:|---:|---:|---:|
+| raw baseline | 0.17893 | 0.11675 | 0.14814 | 43.34 ms | 49.50 ms | — |
+| schema units | 0.38706 | 0.27919 | 0.32124 | 160.26 ms | 266.02 ms | 1,519 |
+
+```text
+delta recall@5 = +0.20812
+95% CI         = [0.14213, 0.28173]
+n_pairs        = 197
+p95 ratio      = 5.37×
+eligible       = false
+reason         = "p95 超过基线 2 倍"
+```
+
+The real extractor produces ~3.6 units per turn (1,519 units for 419 turns),
+which is the dominant reason p95 rises from ~50 ms to ~266 ms on this sample.
+The recall gain is positive and statistically non-trivial, but the pre-
+registered latency gate fails; this sample does not authorize a production
+switch.
+
 
 ### LongMemEval
 

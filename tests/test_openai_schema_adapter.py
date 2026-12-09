@@ -1,4 +1,6 @@
 """Host-side schema adapter tests; HTTP is stubbed, never called."""
+import json
+
 from ouroboros_mem.intelligence.contracts import IngestTurn, SchemaUnitView
 
 
@@ -35,3 +37,22 @@ def test_extractor_accepts_bare_json_list():
     out = adapter.extract(IngestTurn("Hey Mel!", "", 1000.0))
     assert len(out) == 1
     assert out[0].proposition.content == "Mel is a person"
+
+
+def test_extractor_batches_concurrently():
+    from integrations.schema.openai_schema import OpenAISchemaExtractor
+    adapter = OpenAISchemaExtractor(base_url="http://127.0.0.1:1", model="x")
+
+    def chat(messages):
+        payload = json.loads(messages[1]["content"])
+        return json.dumps({"turns": [
+            {"id": row["id"], "propositions": [
+                {"content": f"fact {row['id']}", "evidence": row["user"],
+                 "confidence": 0.9}]}
+            for row in payload["turns"]]})
+
+    adapter._chat = chat
+    turns = [IngestTurn(f"turn {i}", "", 1000.0) for i in range(9)]
+    out = adapter.extract_many(turns, batch_size=3, concurrency=3)
+    assert set(out) == set(range(9))
+    assert all(out[i][0].proposition.content == f"fact {i}" for i in range(9))
