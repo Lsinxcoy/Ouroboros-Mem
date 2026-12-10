@@ -149,6 +149,34 @@ raw rows with no `structured` payload, so per-hit hydration cost more than
 the decode it saved. The gate still does not pass; no production switch is
 authorized, and the full real-adapter gate has not been re-run.
 
+### Real-adapter sample re-run after batched lookups + warmup (conv-26)
+
+After batching conflict/hydrate lookups, keeping the hybrid lexical scan
+lightweight, and warming per-core caches before timing, the same persisted
+conv-26 corpus was re-evaluated (extraction frozen; 1,527 units):
+
+| arm | recall@5 | top1 | MRR | p50 | p95 | units |
+|---|---:|---:|---:|---:|---:|---:|
+| raw baseline | 0.18401 | 0.11675 | 0.14975 | 26.98 ms | 43.62 ms | — |
+| schema units | 0.36802 | 0.19289 | 0.26624 | 62.58 ms | 116.95 ms | 1,527 |
+
+```text
+delta recall@5 = +0.18401
+95% CI         = [0.12056, 0.24450]
+n_pairs        = 197
+p95 ratio      = 2.68×
+eligible       = false
+reason         = "p95 超过基线 2 倍"
+```
+
+Recall is unchanged (the optimizations are ranking-neutral); the ratio stays
+above 2× mainly because the warm baseline also got faster. Stage attribution
+on the same corpus: lexical ~43 ms/query, embed HTTP ~31 ms (overlapped),
+vector search ~11 ms, schema channel ~6 ms steady-state. The remaining
+hybrid increment over the lexical baseline is embedding/vector/schema plus
+tail variance, not the schema channel alone. Gate still fails; flags stay
+off and the full real-adapter gate remains unre-run.
+
 ### Real-adapter full LoCoMo gate — LLM quality
 
 All 10 LoCoMo conversations, 5,882 turns, 1,986 QA cases (1,982 labeled).
