@@ -74,8 +74,9 @@ baseline.
 **Caveat:** this is a full-dataset **mechanical** gate with a deterministic
 one-proposition-per-turn extractor, not an LLM-extraction-quality gate.
 Therefore it validates the channel/units/linking path and cost, not a
-production-quality recall claim. The schema flags remain default-off until a
-real-adapter full gate is run.
+production-quality recall claim. The schema flags remain default-off; the
+real-adapter full gate below is what decides a default switch, and it does
+not pass the latency rule.
 
 ### Real-adapter smoke (LoCoMo, 10 turns)
 
@@ -120,6 +121,43 @@ The recall gain is positive and statistically non-trivial, but the pre-
 registered latency gate fails; this sample does not authorize a production
 switch.
 
+### Real-adapter full LoCoMo gate — LLM quality
+
+All 10 LoCoMo conversations, 5,882 turns, 1,986 QA cases (1,982 labeled).
+Extractor: remote `deepseek-v4-flash` via `OpenAISchemaExtractor`
+(`batch_size=10`, `concurrency=8`, timeout 180 s, retries 1). Linker:
+deterministic fake linker (shared-keyword linking), 5,192.54 s wall clock
+including extraction. Embedder: real `all-minilm` (384d).
+
+| arm | recall@5 | top1 | MRR | p50 | p95 |
+|---|---:|---:|---:|---:|---:|
+| raw baseline | 0.19126 | 0.09637 | 0.13714 | 56.23 ms | 79.73 ms |
+| schema units | 0.38731 | 0.26488 | 0.32310 | 184.88 ms | 283.17 ms |
+
+```text
+delta recall@5 = +0.19606
+95% CI         = [0.17728, 0.21770]
+n_pairs        = 1,982
+p95 ratio      = 3.55×
+eligible       = false
+reason         = "p95 超过基线 2 倍"
+```
+
+The real-extractor quality result is therefore a split decision:
+
+- **Recall gate:** pass. `delta recall@5 = +0.19606`, 95% CI lower bound
+  0.17728 &gt; 0.
+- **Latency gate:** fail. p95 283.17 ms vs 79.73 ms baseline (3.55×), above
+  the pre-registered 2× limit.
+- **Consequence:** keep all schema flags default-off. This full result does
+  **not** authorize a production default switch.
+
+By comparison, the mechanical gate (one proposition per turn) passed with
+p95 ratio 1.99×. The difference is extractor multiplicity: the real model
+creates several units per turn, so the schema corpus the channel scans is
+much larger, and that cost shows up in query p95. Further work would need to
+reduce that corpus/query cost without relaxing the 2× rule after the fact.
+
 
 ### LongMemEval
 
@@ -146,7 +184,8 @@ This is an underpowered smoke, not a LongMemEval gate.
 The full-data gate status is therefore:
 
 - **LoCoMo full-data mechanical gate:** measured, `eligible=True` (above)
-- **LoCoMo full-data LLM-quality gate:** not run
+- **LoCoMo full-data LLM-quality gate:** measured, `eligible=False`
+  (recall gate pass, p95 gate fail; above)
 - **LongMemEval full-data gate:** not run; 10-question smoke only
 - **production default switch:** not proposed
 - **production flags:** all off
