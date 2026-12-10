@@ -17,22 +17,31 @@ class _State:
         self.fail_first = fail_first
         self.calls = []
         self.inputs = []
+        self.ports = set()
+        self.embedders = []
 
 
 def _server(state):
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, *args):
             pass
 
         def do_POST(self):
+            state.ports.add(self.client_address[1])
             if self.path != "/v1/embeddings":
                 self.send_error(404)
                 return
             if state.require_key is not None:
                 expected = f"Bearer {state.require_key}"
                 if self.headers.get("Authorization") != expected:
+                    body = b"unauthorized"
                     self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
+                    self.wfile.write(body)
                     return
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             payload = json.loads(raw.decode("utf-8"))
@@ -40,8 +49,12 @@ def _server(state):
             state.inputs.extend(payload.get("input") or [])
             if state.fail_first:
                 state.fail_first -= 1
+                body = b"err"
                 self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
+                self.wfile.write(body)
                 return
             rows = []
             for index, text in enumerate(payload.get("input") or []):
@@ -68,6 +81,13 @@ def fake_endpoint():
     state = _State()
     server, thread = _server(state)
     yield f"http://127.0.0.1:{server.server_port}/v1", state
+    # Close any client keep-alive connections still held open so the
+    # single-threaded test server's shutdown does not wait on them.
+    for emb in state.embedders:
+        try:
+            emb.close()
+        except Exception:
+            pass
     server.shutdown()
     thread.join(timeout=5)
     server.server_close()
@@ -77,6 +97,7 @@ def test_batches_in_input_order(fake_endpoint):
     url, state = fake_endpoint
     embedder = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
                               batch_size=2, max_retries=0)
+    state.embedders.append(embedder)
     vectors = embedder.embed(["a", "bb", "ccc", "dddd", "eeeee"])
     assert len(vectors) == 5
     assert [len(v) for v in vectors] == [3, 3, 3, 3, 3]
@@ -92,6 +113,7 @@ def test_auth_header_is_sent(fake_endpoint):
     state.require_key = "test-key"
     embedder = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
                               api_key="test-key", max_retries=0)
+    state.embedders.append(embedder)
     assert len(embedder.embed(["hello"])) == 1
 
 
@@ -100,6 +122,7 @@ def test_dimension_mismatch_is_rejected(fake_endpoint):
     state.dim = 2
     embedder = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
                               max_retries=0)
+    state.embedders.append(embedder)
     with pytest.raises(EmbeddingError, match="dim mismatch"):
         embedder.embed(["hello"])
 
@@ -109,6 +132,7 @@ def test_retries_5xx_then_succeeds(fake_endpoint):
     state.fail_first = 1
     embedder = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
                               max_retries=1, backoff=0)
+    state.embedders.append(embedder)
     assert len(embedder.embed(["hello"])) == 1
     assert len(state.calls) == 2
     assert state.fail_first == 0
@@ -119,6 +143,7 @@ def test_key_not_echoed_in_auth_error(fake_endpoint):
     state.require_key = "super-secret-key"
     embedder = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
                               api_key="wrong-key", max_retries=0)
+    state.embedders.append(embedder)
     with pytest.raises(EmbeddingError) as excinfo:
         embedder.embed(["hello"])
     assert "super-secret-key" not in str(excinfo.value)
@@ -133,3 +158,48 @@ def test_from_env(monkeypatch):
     embedder = OpenAIEmbedder.from_env()
     assert embedder.spec.model_id == "nomic-embed-text"
     assert embedder.spec.dim == 768
+
+
+def test_persistent_connection_reused_across_calls(fake_endpoint):
+    """Keep-alive: sequential embed() calls reuse one TCP connection.
+
+    The hybrid query path issues one embedding request per query; opening
+    a fresh connection (and TLS handshake for HTTPS) per request puts
+    connection setup into the p95 tail. The adapter must reuse its
+    connection across calls — observable as a single client connection
+    (distinct ``client_address`` port set) for many sequential requests.
+    Correctness must stay identical to the one-shot path: input order,
+    normalization, retry-on-5xx, and auth behavior all preserved.
+    """
+    url, state = fake_endpoint
+    embedder = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
+                              batch_size=2, max_retries=0)
+    state.embedders.append(embedder)
+    vectors = embedder.embed(["one", "two", "three"])
+    assert len(vectors) == 3
+    assert len(state.calls) == 2
+    # Sequential calls keep working on the same embedder instance.
+    again = embedder.embed(["hello"])
+    assert len(again) == 1
+    assert len(state.calls) == 3
+    # All requests arrived over a single TCP connection.
+    assert len(state.ports) == 1
+    # Returned vectors remain unit-normalized (ranking-neutral).
+    for vector in vectors + again:
+        norm = sum(v * v for v in vector) ** 0.5
+        assert abs(norm - 1.0) < 1e-9
+    embedder.close()
+
+
+def test_close_is_idempotent_and_reopenable(fake_endpoint):
+    url, state = fake_endpoint
+    embedder = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
+                              max_retries=0)
+    state.embedders.append(embedder)
+    assert len(embedder.embed(["hello"])) == 1
+    embedder.close()
+    embedder.close()  # second close must not raise
+    # After close, the next call transparently reopens a connection.
+    assert len(embedder.embed(["world"])) == 1
+    embedder.close()
+

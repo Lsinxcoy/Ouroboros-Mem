@@ -7,13 +7,15 @@ touch the memory database and does not know about recall.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
+import ssl
+import threading
 import time
 from typing import Mapping, Sequence
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 
 from ouroboros_mem.intelligence.contracts import EmbeddingSpec
 
@@ -74,6 +76,24 @@ class OpenAIEmbedder:
             model_id=self.model, dim=int(dim), normalize=bool(normalize)
         )
         self._endpoint = base if base.endswith("/embeddings") else base + "/embeddings"
+        parsed = urlsplit(self._endpoint)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(f"invalid embedding base_url: {base_url!r}")
+        self._scheme = parsed.scheme
+        self._host = parsed.hostname
+        self._port = int(parsed.port or (443 if parsed.scheme == "https" else 80))
+        self._path = parsed.path or "/embeddings"
+        query = parsed.query
+        self._path = f"{self._path}?{query}" if query else self._path
+        self._ssl_context = ssl.create_default_context() if parsed.scheme == "https" else None
+        # One persistent keep-alive connection per (host, port), reused
+        # across embed() calls. Per-request connection setup otherwise
+        # lands in the hybrid query p95 tail. Guarded by a lock because
+        # hybrid runs embed() on a worker thread while the caller may
+        # also embed() (indexing) — a single connection must never be
+        # used concurrently.
+        self._conn: http.client.HTTPConnection | None = None
+        self._conn_lock = threading.Lock()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "OpenAIEmbedder":
@@ -111,29 +131,85 @@ class OpenAIEmbedder:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        req = Request(self._endpoint, data=body, headers=headers, method="POST")
 
         for attempt in range(self.max_retries + 1):
             try:
-                with urlopen(req, timeout=self.timeout) as response:
-                    raw = response.read().decode("utf-8")
-                return self._parse(raw, expected=len(batch))
-            except HTTPError as exc:
-                retryable = exc.code == 429 or 500 <= int(exc.code) < 600
-                if retryable and attempt < self.max_retries:
-                    self._sleep(attempt)
-                    continue
-                raise EmbeddingError(
-                    f"embedding endpoint returned HTTP {exc.code}"
-                ) from None
-            except (URLError, TimeoutError, OSError) as exc:
+                raw, status = self._post_once(body, headers)
+            except (OSError, http.client.HTTPException) as exc:
+                # A stale keep-alive connection (server closed it between
+                # requests) surfaces here as BrokenPipe/RemoteDisconnected.
+                # Drop it and retry on a fresh connection instead of
+                # failing the whole embed call.
+                self._drop_connection()
                 if attempt < self.max_retries:
                     self._sleep(attempt)
                     continue
                 raise EmbeddingError(
                     f"embedding endpoint unavailable: {type(exc).__name__}"
                 ) from None
+            if 200 <= status < 300:
+                return self._parse(raw, expected=len(batch))
+            retryable = status == 429 or 500 <= status < 600
+            if retryable and attempt < self.max_retries:
+                self._sleep(attempt)
+                continue
+            raise EmbeddingError(
+                f"embedding endpoint returned HTTP {status}"
+            )
         raise EmbeddingError("embedding endpoint failed after retries")  # pragma: no cover
+
+    def _post_once(self, body: bytes, headers: dict) -> tuple[str, int]:
+        """Send one POST on the persistent connection; return (text, status).
+
+        Caller holds no lock contract beyond thread-safety of the
+        connection itself: the lock serializes concurrent callers so the
+        single connection is never interleaved.
+        """
+        with self._conn_lock:
+            conn = self._conn
+            if conn is None:
+                conn = self._new_connection()
+                self._conn = conn
+            try:
+                conn.request("POST", self._path, body=body, headers=headers)
+                response = conn.getresponse()
+                raw = response.read().decode("utf-8")
+                status = int(response.status)
+            except (OSError, http.client.HTTPException):
+                self._drop_connection_locked()
+                raise
+            return raw, status
+
+    def _new_connection(self) -> http.client.HTTPConnection:
+        if self._scheme == "https":
+            return http.client.HTTPSConnection(
+                self._host, self._port, timeout=self.timeout,
+                context=self._ssl_context)
+        return http.client.HTTPConnection(
+            self._host, self._port, timeout=self.timeout)
+
+    def _drop_connection(self) -> None:
+        with self._conn_lock:
+            self._drop_connection_locked()
+
+    def _drop_connection_locked(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        """Close the persistent connection. Idempotent; the next embed()
+        transparently reopens it. Safe to call from any thread."""
+        self._drop_connection()
+
+    def __enter__(self) -> "OpenAIEmbedder":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
     def _sleep(self, attempt: int) -> None:
         if self.backoff > 0:

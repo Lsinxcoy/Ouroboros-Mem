@@ -4010,8 +4010,20 @@ class MemoryCore:
         return row
 
     def close(self) -> None:
-        """关闭底层连接；重复调用是 no-op。"""
+        """关闭底层连接；重复调用是 no-op。
+
+        Also closes the host embedder's persistent connection if it
+        exposes ``close()`` — the embedder is host-owned (may be shared
+        across cores/threads), so close is best-effort and never raises;
+        a shared embedder simply reopens on its next embed() call.
+        """
         self._store.close()
+        closer = getattr(self._embedder, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:
+                pass
 
     # ---------------------------------------------------------------- 内部
     def _emit(self, type_name: str, payload: dict) -> None:
