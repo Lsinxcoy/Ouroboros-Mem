@@ -318,6 +318,55 @@ The full-data gate status is therefore:
 These results prove the harness and mechanics; they are not a production
 benchmark claim.
 
+## Full gate — 10 samples, real extraction (eco)
+
+Run finished 2026-12-11 00:14. Corpus: LoCoMo 10 conversations, 5,882
+turns, 1,986 QA (1,982 labeled). The earlier `deepseek-v4-flash` quota was
+exhausted partway through a prior attempt; the gate was restarted from
+scratch under one extraction model, so this run is internally consistent:
+
+```text
+extractor     deepseek-v4.1-flash-eco @ amr-link.open-design.ai
+linker        FakeSchemaLinker (isolates the extractor variable)
+embedder      all-minilm 384d (local)
+```
+
+| metric | baseline | schema |
+|---|---:|---:|
+| top1 | 0.09839 | 0.17608 |
+| recall@5 | 0.19126 | 0.34459 |
+| MRR | 0.13876 | 0.25076 |
+| context_tokens | 700,811 | 503,354 |
+| p50 | 43.41 ms | 79.47 ms |
+| p95 | 54.86 ms | 109.39 ms |
+| db_bytes | 27.1 MB | 95.7 MB |
+
+```text
+delta recall@5 = +0.15333
+95% CI         = [0.13199, 0.17330]
+n_pairs        = 1,982
+p95 ratio      = 1.994
+eligible       = true
+```
+
+- Extraction yield: **15,236 schema units, 3,797 schema links** over 5,882
+  turns (2.3–2.9 units/turn; no sample collapsed).
+- `extractor_error`: `SchemaAdapterError: schema endpoint HTTP 524` — at
+  least one extraction call failed (the adapter exposes only the last
+  error, not a count). Failed turns yield fewer units, so the schema
+  arm's recall is a **lower bound**; the gate passed carrying that
+  handicap.
+- The p95 ratio **1.994** sits 0.3% under the pre-registered 2× rule —
+  a razor-thin pass inside run-to-run noise. A repeat run could flip it;
+  treat it as "passed by a hair", not as a comfortable margin.
+- Per-sample: 7/10 eligible. conv-26 (2.61×) and conv-43 (2.33×) fail the
+  p95 rule; conv-44 fails the CI rule (`[-0.017, 0.149]`).
+- Runtime: 13,590 s (~3.8 h).
+
+Caveats: this full run is eco-extracted; the earlier conv-26 single-sample
+numbers used v4-flash extraction and are **not directly comparable**.
+Flags stay off; no default switch is proposed.
+
 ## Commands
 
 ```bash
