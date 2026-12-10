@@ -121,6 +121,34 @@ The recall gain is positive and statistically non-trivial, but the pre-
 registered latency gate fails; this sample does not authorize a production
 switch.
 
+### Real-adapter sample re-run after vector/lexical optimizations (conv-26)
+
+After the vector pre-exclusion and light-hydrate optimizations, the same
+real-adapter conv-26 sample was re-run end-to-end (1,527 units, 352 links):
+
+| arm | recall@5 | top1 | MRR | p50 | p95 | units |
+|---|---:|---:|---:|---:|---:|---:|
+| raw baseline | 0.18401 | 0.11675 | 0.14975 | 40.31 ms | 51.16 ms | — |
+| schema units | 0.36802 | 0.19289 | 0.26624 | 65.75 ms | 114.65 ms | 1,527 |
+
+```text
+delta recall@5 = +0.18401
+95% CI         = [0.12056, 0.24450]
+n_pairs        = 197
+p95 ratio      = 2.24×
+eligible       = false
+reason         = "p95 超过基线 2 倍"
+```
+
+Component attribution on this corpus (100 warm queries): the schema channel
+itself costs ~5–7 ms; the residual latency is the shared lexical/vector path
+and first-query cache builds, not the schema channel. Two follow-up attempts
+(item-only lexical levels + batched hydrate) were measured and reverted: on
+this corpus they were slower than the full-row path because most hits are
+raw rows with no `structured` payload, so per-hit hydration cost more than
+the decode it saved. The gate still does not pass; no production switch is
+authorized, and the full real-adapter gate has not been re-run.
+
 ### Real-adapter full LoCoMo gate — LLM quality
 
 All 10 LoCoMo conversations, 5,882 turns, 1,986 QA cases (1,982 labeled).
