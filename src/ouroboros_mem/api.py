@@ -2690,6 +2690,12 @@ class MemoryCore:
             hits.sort(key=lambda x: (-x["score"], x["item"]["id"]))
         # 取代语义：被同 entity 负知识否决的正面陈述退场（`2603.14517` + `2601.02553`）。
         # 只降权不删除 —— 负知识要「可用于否决」，不是「抹掉历史」。
+        # Light rows carry structured=None; superseded_by reads
+        # structured.entity, so hydrate scored hits first (batched, by id).
+        # Hydrating here — not after _mark_conflicts — because this check
+        # is the first structured consumer on the query path.
+        if light_item_rows:
+            self._hydrate_light_hits(hits)
         for h in hits:
             sup = superseded_by(h["item"], rows)
             if sup:

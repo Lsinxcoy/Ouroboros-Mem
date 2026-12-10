@@ -46,6 +46,38 @@ def test_hybrid_lexical_hydrates_when_schema_units_excluded(mem, src_ok):
     assert isinstance(hits[0]["item"]["provenance"], dict)
 
 
+def test_superseded_by_still_fires_with_light_rows(mem, src_ok):
+    """BehaviOR-PRESERVING: light-row hydration must happen before supersede.
+
+    ``superseded_by`` reads ``structured.entity``; if light rows reached it
+    unhydrated the check silently became a no-op. The query path must
+    still mark the contradicted positive statement as superseded.
+
+    Fixture shape (verified against the rules): the negative counterpart
+    must not be lower-authority than the positive statement (``direct``
+    outranks ``unknown`` and blocks supersession), so both use trust 0.9.
+    """
+    newer = mem.write(
+        "semantic",
+        "port 8080 supports TLS enabled",
+        src_ok,
+        structured={"entity": "port"},
+    )
+    older = mem.write(
+        "semantic",
+        "port 8080 does not support TLS",
+        src_ok,
+        structured={"entity": "port"},
+    )
+    hits = mem.query("port TLS", k=10, track=False)
+    by_id = {h["item"]["id"]: h for h in hits}
+    # The positive statement is demoted (violation=superseded) by the later
+    # negative counterpart, and its score carries the supersede factor.
+    assert by_id[newer["id"]]["breakdown"].get("violation") == "superseded"
+    assert by_id[newer["id"]].get("superseded_by") == older["id"]
+    assert by_id[older["id"]]["breakdown"].get("violation") != "superseded"
+
+
 def test_metric_excluded_from_query(mem, src_ok):
     """kind=metric 不得进入普通检索结果（否则每次查询都返回一堆指标）。"""
     for i in range(3):
