@@ -370,6 +370,16 @@ def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
         if schema_index.get("error"):
             raise RuntimeError(f"schema index failed: {schema_index['error']}")
         evidence_map = _schema_evidence_map(schema_core)
+        # Warm the per-core caches (schema inverted index, vector rows) before
+        # timing. The first measured query otherwise absorbs a one-time
+        # ~200 ms index build that has nothing to do with steady-state query
+        # cost — symmetric for baseline (vector load) via one query() call.
+        # Warmup hits are discarded and never counted.
+        if cases:
+            baseline_core.query(str(baseline_cases[0]["query"]), k=k,
+                                track=False, record_event=False)
+            schema_core.query_hybrid_v2(str(cases[0]["query"]), k=k,
+                                        use_schema=True, record_event=False)
         baseline = run(baseline_core, baseline_cases, split=split, k=k)
         experiment = run(schema_core, cases, split=split, k=k, use_hybrid_v2=True,
                          use_schema=True, evidence_map=evidence_map)
@@ -410,6 +420,11 @@ def run_sample(sample: Sample, embedder, *, db_path: str, k: int = 5,
             raise RuntimeError(f"index failed: {index_result['error']}")
         if sample.turns and not index_result.get("indexed"):
             raise RuntimeError("no vectors were indexed")
+        # Warm per-query caches before timing (see schema arm); symmetric
+        # warmup keeps the first measured case free of one-time builds.
+        if cases:
+            core.query(str(cases[0]["query"]), k=k, track=False, record_event=False)
+            core.query_hybrid_v2(str(cases[0]["query"]), k=k, record_event=False)
         baseline = run(core, cases, split=split, k=k)
         experiment = run(core, cases, split=split, k=k, use_hybrid_v2=True)
         gate = compare(baseline, experiment, n_boot=n_boot, seed=0)
