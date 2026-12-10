@@ -531,6 +531,31 @@ class Store:
         return [(r[0], r[1], r[2],
                  float(r[3] if r[3] is not None else HEBBIAN_ETA)) for r in rows]
 
+    def contradicts_between(self, item_ids: list[str], *,
+                            now: float | None = None) -> list[tuple[str, str]]:
+        """Return directed ``contradicts`` edges with both endpoints in ``item_ids``.
+
+        One indexed query replaces one ``refs_of`` round-trip per hit in
+        ``_mark_conflicts``. Relation filter is pushed into SQL so cost
+        scales with contradict edges among the hits, not with total refs.
+        Edge-validity semantics match ``refs_of``'s ``now`` branch.
+        """
+        ids = [str(x) for x in item_ids]
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        sql = (
+            "SELECT from_id, to_id FROM refs "
+            f"WHERE relation = 'contradicts' AND from_id IN ({marks}) AND to_id IN ({marks})"
+        )
+        params: list = list(ids) + list(ids)
+        if now is not None:
+            sql += (" AND (valid_from IS NULL OR valid_from <= ?) "
+                    "AND (valid_to IS NULL OR valid_to > ?)")
+            params.extend([float(now), float(now)])
+        rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [(str(r[0]), str(r[1])) for r in rows]
+
     def expire_ref(self, from_id: str, to_id: str, relation: str, at: float) -> None:
         """关闭一条边的有效期（T91：边级失效，不动对端条目）。"""
         self._conn.execute(

@@ -20,6 +20,32 @@ def test_default_query_hydrates_structured_and_provenance(mem, src_ok):
     assert isinstance(hits[0]["item"]["provenance"], dict)
 
 
+def test_hybrid_lexical_hydrates_when_schema_units_excluded(mem, src_ok):
+    """Regression: schema_unit=0 must not force light rows without hydration.
+
+    ``_query_needs_structured`` previously treated ``schema_unit`` as forcing
+    full rows; the light path now handles it (SQL enforces the column), so
+    hybrid's lexical hits must still carry real structured/provenance.
+    """
+    result = mem.write(
+        "semantic",
+        "hybrid target fact with payload",
+        src_ok,
+        structured={"entity": "hybrid-target", "kind_note": "keep-me"},
+    )
+    hits = mem.query(
+        "hybrid target fact", k=3, track=False,
+        filters={"schema_unit": 0}, levels=("item",),
+    )
+    assert hits
+    assert hits[0]["item"]["id"] == result["id"]
+    assert hits[0]["item"]["structured"] == {
+        "entity": "hybrid-target",
+        "kind_note": "keep-me",
+    }
+    assert isinstance(hits[0]["item"]["provenance"], dict)
+
+
 def test_metric_excluded_from_query(mem, src_ok):
     """kind=metric 不得进入普通检索结果（否则每次查询都返回一堆指标）。"""
     for i in range(3):

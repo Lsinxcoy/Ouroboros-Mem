@@ -135,14 +135,19 @@ def _query_needs_structured(filters: dict, levels, expand: int, rerank, fusion,
         return True
     if not isinstance(filters, dict):
         return True
-    structured_filters = {
+    requested = {
         "fresh_only", "kind", "tier", "node_type", "memory_type", "network",
-        "memory_tier", "source_type", "schema_unit", "skill_kind",
+        "memory_tier", "source_type", "skill_kind",
         "include_factual", "min_importance", "min_authority", "depth",
         "exclude_tainted", "since_ts",
     }
-    return any(k in filters and filters.get(k) is not None
-               for k in structured_filters)
+    if any(k in filters and filters.get(k) is not None for k in requested):
+        return True
+    # ``schema_unit`` is a plain column enforced in SQL by all_items()
+    # before any row reaches scoring; it must NOT force full-row loading.
+    # Hybrid's lexical scan relies on this to stay lightweight while still
+    # excluding schema rows from the raw candidate set.
+    return False
 
 
 def mode_needs_light_rows(core, relevance_mode) -> bool:
@@ -2006,12 +2011,32 @@ class MemoryCore:
         Only hits that survive conflict marking need their public
         ``structured``/``provenance`` values, so fetch those by ID here.
         Chunk hits are not lightweight item rows and are left untouched.
+
+        Batch the fetches: ``hits`` can be hundreds of scored candidates
+        (419 raw rows all pass the lexical relevance gate on this corpus),
+        and one ``Store.get`` per hit — each a separate SQL round-trip plus
+        full-row JSON decode — cost more than the decode it saved. One
+        ``WHERE id IN (...)`` query replaces all of them.
         """
+        ids = []
         for hit in hits:
             item = hit.get("item") if isinstance(hit, dict) else None
             if not isinstance(item, dict) or item.get("kind") == "chunk":
                 continue
-            full = self._store.get(str(item.get("id") or ""))
+            iid = str(item.get("id") or "")
+            if iid:
+                ids.append(iid)
+        if not ids:
+            return
+        marks = ",".join("?" * len(ids))
+        rows = self._store._conn.execute(
+            f"SELECT * FROM items WHERE id IN ({marks})", tuple(ids)).fetchall()
+        full_by_id = {str(r["id"]): self._store._row(r) for r in rows}
+        for hit in hits:
+            item = hit.get("item") if isinstance(hit, dict) else None
+            if not isinstance(item, dict) or item.get("kind") == "chunk":
+                continue
+            full = full_by_id.get(str(item.get("id") or ""))
             if full is not None:
                 hit["item"] = full
 
@@ -3176,16 +3201,24 @@ class MemoryCore:
         return picked[:k]
 
     def _mark_conflicts(self, hits: list[dict], now: float) -> list[dict]:
-        """给同时出现的互斥条目打 `breakdown.conflict = 对端 id`。"""
-        ids = {h["item"]["id"] for h in hits}
-        for h in hits:
-            for f, t, rel, _w in self._store.refs_of(h["item"]["id"], now=now):
-                if rel != "contradicts":
-                    continue
-                peer = t if f == h["item"]["id"] else f
-                if peer in ids and peer != h["item"]["id"]:
-                    h.setdefault("breakdown", {})["conflict"] = peer
-                    break
+        """给同时出现的互斥条目打 `breakdown.conflict = 对端 id`。
+
+        Old implementation called ``refs_of`` once per hit (one SQL round-trip
+        each, over every relation). ``contradicts_between`` does a single
+        indexed query restricted to ``relation='contradicts'`` with both
+        endpoints in the hit set, so cost scales with contradict edges
+        among hits, not with hit count or total refs.
+        """
+        if not hits:
+            return hits
+        by_id = {h["item"]["id"]: h for h in hits}
+        for f, t in self._store.contradicts_between(list(by_id), now=now):
+            if f == t:
+                continue
+            for src, peer in ((f, t), (t, f)):
+                hit = by_id.get(src)
+                if hit is not None:
+                    hit.setdefault("breakdown", {}).setdefault("conflict", peer)
         return hits
 
     def provenance_path(self, from_id: str, to_id: str, *, max_hops: int = 3,
