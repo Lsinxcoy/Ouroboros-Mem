@@ -203,6 +203,49 @@ the schema-channel-visible increment is small; the residual ratio is
 dominated by embedding tail variance on the local endpoint, not by
 the schema channel. Gate still fails (2.29× > 2×); flags stay off.
 
+### Hybrid floor vs schema channel (conv-26 persisted corpus)
+
+To separate the shared hybrid cost from the schema channel itself, the
+same corpus was timed three ways (warm, same 199 queries; note the
+schema-off arm scans all 1,946 rows including schema units, so its
+p95 of ~373 ms is a full-scan artifact of that arm, not the production
+hybrid floor):
+
+| arm | p50 | p95 |
+|---|---:|---:|
+| lexical `query()` baseline | 34.99 ms | 46.22 ms |
+| hybrid, `use_schema=False` (full scan) | 317.72 ms | 372.74 ms |
+| hybrid, `use_schema=True` (schema excluded from raw channels) | 57.99 ms | 68.53 ms |
+
+The schema arm is faster than the schema-off hybrid because enabling
+the schema channel SQL-excludes schema units from the lexical/structured/
+vector scans (`scan_filters={"schema_unit": 0}`) and skips the structured
+full scan — the 1,946-row corpus costs less than the full scan it
+replaces. The gate re-run on the same persisted corpus confirms this
+end-to-end:
+
+| arm | recall@5 | top1 | MRR | p50 | p95 | units |
+|---|---:|---:|---:|---:|---:|---:|
+| raw baseline | 0.17893 | 0.11675 | 0.14729 | 35.34 ms | 45.38 ms | — |
+| schema units | 0.37310 | 0.19289 | 0.26751 | 60.14 ms | 77.92 ms | 1,527 |
+
+```text
+delta recall@5 = +0.19416
+95% CI         = [0.13071, 0.25465]
+n_pairs        = 197
+p95 ratio      = 1.72×
+eligible       = true
+reason         = none
+```
+
+This is the persisted-corpus (extraction-frozen) single-sample gate.
+It satisfies the pre-registered 2× rule measured under warm conditions,
+but it is still one conversation (`conv-26`, n_pairs=197) with a frozen
+extraction; the full real-adapter 10-conversation gate has not been
+re-run and the production flags remain default-off. Run-to-run
+variance exists (2.51× fresh-extraction run vs 1.72× here), so the
+full gate must still pass before any default switch is considered.
+
 ### Real-adapter full LoCoMo gate — LLM quality
 
 All 10 LoCoMo conversations, 5,882 turns, 1,986 QA cases (1,982 labeled).
