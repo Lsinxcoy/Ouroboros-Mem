@@ -177,6 +177,32 @@ hybrid increment over the lexical baseline is embedding/vector/schema plus
 tail variance, not the schema channel alone. Gate still fails; flags stay
 off and the full real-adapter gate remains unre-run.
 
+### Persistent embedding connection (conv-26, ranking-neutral)
+
+The host embedder adapter now reuses one keep-alive HTTP connection
+across calls (thread-safe; stale connections dropped and retried;
+idempotent `close()`). Re-measuring the same persisted corpus:
+
+| arm | recall@5 | top1 | MRR | p50 | p95 | units |
+|---|---:|---:|---:|---:|---:|---:|
+| raw baseline | 0.17893 | 0.11675 | 0.14729 | 38.71 ms | 48.73 ms | — |
+| schema units | 0.37310 | 0.19289 | 0.26751 | 61.87 ms | 111.58 ms | 1,527 |
+
+```text
+delta recall@5 = +0.19416
+95% CI         = [0.13071, 0.25465]
+n_pairs        = 197
+p95 ratio      = 2.29×
+eligible       = false
+reason         = "p95 超过基线 2 倍"
+```
+
+Joint per-query attribution: once embedding is overlapped with the
+lexical scan, the non-embedding remainder is ~43 ms p50 / ~49 ms p95 —
+the schema-channel-visible increment is small; the residual ratio is
+dominated by embedding tail variance on the local endpoint, not by
+the schema channel. Gate still fails (2.29× > 2×); flags stay off.
+
 ### Real-adapter full LoCoMo gate — LLM quality
 
 All 10 LoCoMo conversations, 5,882 turns, 1,986 QA cases (1,982 labeled).
