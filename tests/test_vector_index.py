@@ -53,6 +53,20 @@ def test_model_isolation(mem):
     assert [h.item_id for h in hits] == ["a"]
 
 
+def test_search_allowed_ids_and_exact_topk_tie_break(mem):
+    idx = SqliteBruteForceIndex(mem._store, dim=4, model_id="m")
+    for item_id in ("z", "a", "m", "b"):
+        idx.upsert(item_id, [1.0, 0.0, 0.0, 0.0], model_id="m",
+                   content_hash="h", ts=0.0)
+    idx.upsert("best", [1.0, 0.0, 0.0, 0.0], model_id="m",
+               content_hash="h", ts=0.0)
+    hits = idx.search([1.0, 0.0, 0.0, 0.0], k=3, model_id="m",
+                      allowed_item_ids={"z", "a", "m"})
+    assert [h.item_id for h in hits] == ["a", "m", "z"]
+    assert all(h.score == 1.0 for h in hits)
+    assert idx.search([1.0, 0.0, 0.0, 0.0], k=0, model_id="m") == []
+
+
 def test_content_hash_stale_skipped(tmp_path, src_ok):
     core = _core(tmp_path, StaticEmbedder())
     r = core.write("semantic", "target alpha", src_ok)

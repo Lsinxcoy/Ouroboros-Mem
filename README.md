@@ -8,7 +8,7 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5EEAD4?style=flat-square&labelColor=0B1422)](https://www.python.org/)
 [![Zero runtime dependencies](https://img.shields.io/badge/runtime%20deps-0-A78BFA?style=flat-square&labelColor=0B1422)](#design-invariants)
-[![Tests](https://img.shields.io/badge/tests-402%20passing-34D399?style=flat-square&labelColor=0B1422)](#development)
+[![Tests](https://img.shields.io/badge/tests-403%20passing-34D399?style=flat-square&labelColor=0B1422)](#development)
 [![CI](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml/badge.svg)](https://github.com/Lsinxcoy/Ouroboros-Mem/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34D399?style=flat-square&labelColor=0B1422)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio-60A5FA?style=flat-square&labelColor=0B1422)](#mcp-server)
@@ -202,7 +202,7 @@ PYTHONPATH=src python -m pytest tests -q
 ```
 
 ```text
-402 passed, 3 skipped
+403 passed, 3 skipped
 ```
 
 Repository layout:
@@ -224,7 +224,7 @@ src/ouroboros_mem/
   rest.py             loopback REST API
 integrations/embeddings/  optional OpenAI-compatible embedder (host-side)
 scripts/bench_standard.py standard LoCoMo/LongMemEval benchmark
-tests/                402 tests
+tests/                403 tests
 assets/               hero, architecture, social preview
 ```
 

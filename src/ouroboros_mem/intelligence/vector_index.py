@@ -1,6 +1,7 @@
 """E3-1: zero-dependency float32 brute-force vector index (<=20k items)."""
 from __future__ import annotations
 
+import heapq
 import math
 from array import array
 from operator import mul
@@ -93,17 +94,34 @@ class SqliteBruteForceIndex:
         if rows is None:
             rows = self._load(str(model_id))
         allowed = {str(x) for x in allowed_item_ids} if allowed_item_ids is not None else None
-        hits = []
+        limit = max(0, int(k))
+        if limit == 0:
+            return []
+        # Bounded exact top-k. The heap key is the reverse of the public
+        # ordering (score desc, item_id asc): Python's min-heap root must be
+        # the worst retained hit, so compare (score, ReverseItemId).
+        heap = []
+
+        class _RevStr(str):
+            __slots__ = ()
+
+            def __lt__(self, other):
+                return str(self) > str(other)
+
         for iid, vec, norm in rows:
             if allowed is not None and iid not in allowed:
                 continue
             dot = sum(map(mul, qv, vec))
             denom = qnorm * norm
-            score = dot / denom if denom > 1e-12 else 0.0
-            hits.append(VectorHit(item_id=iid, score=round(score, 6),
-                                  model_id=str(model_id)))
-        hits.sort(key=lambda h: (-h.score, h.item_id))
-        return hits[:int(k)]
+            score = round(dot / denom if denom > 1e-12 else 0.0, 6)
+            entry = (score, _RevStr(iid), iid)
+            if len(heap) < limit:
+                heapq.heappush(heap, entry)
+            elif entry[:2] > heap[0][:2]:
+                heapq.heapreplace(heap, entry)
+        ranked = sorted(heap, key=lambda e: (-e[0], e[2]))
+        return [VectorHit(item_id=iid, score=score, model_id=str(model_id))
+                for score, _rev, iid in ranked]
 
     def rebuild(self, rows) -> None:
         """rows = iterable of (item_id, vector, content_hash)."""

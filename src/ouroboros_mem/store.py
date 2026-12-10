@@ -408,6 +408,20 @@ class Store:
     def count(self) -> int:
         return self._conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
 
+    def item_ids(self, *, schema_unit: bool | None = None) -> list[str]:
+        """Return item IDs, optionally restricted to one schema view.
+
+        This is deliberately only an ID projection: callers that need row
+        semantics still apply their normal validity/scope/safety checks.
+        """
+        sql = "SELECT id FROM items"
+        params: tuple = ()
+        if schema_unit is not None:
+            sql += " WHERE schema_unit = ?"
+            params = (1 if schema_unit else 0,)
+        sql += " ORDER BY created_at ASC, id ASC"
+        return [str(r[0]) for r in self._conn.execute(sql, params).fetchall()]
+
     # ---- 写入 ----
     def insert(self, item: dict, token: object | None = None) -> None:
         # 强制托管唯一入口（P1 §7 L1 第四条）。

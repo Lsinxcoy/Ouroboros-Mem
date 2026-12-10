@@ -2140,8 +2140,22 @@ class MemoryCore:
                   else self._embedder.embed([str(q or "")])[0])
             vi = self._vector()
             if vi is not None:
-                vector_hits = vi.search(qv, k=max(k * 2, 16),
-                                        model_id=self._embedder.spec.model_id)
+                # Schema units are a second view read by the schema channel.
+                # Exclude them before cosine scoring (not after ranking), so
+                # they neither consume compute nor occupy vector top-k slots.
+                # _active below still enforces time/scope/safety/hash checks.
+                allowed_ids = (self._store.item_ids(schema_unit=False)
+                               if schema_on else None)
+                try:
+                    vector_hits = vi.search(
+                        qv, k=max(k * 2, 16),
+                        model_id=self._embedder.spec.model_id,
+                        allowed_item_ids=allowed_ids)
+                except TypeError:
+                    # Host-injected indexes may implement the older search
+                    # signature; fall back to the pre-existing post-filter.
+                    vector_hits = vi.search(qv, k=max(k * 2, 16),
+                                            model_id=self._embedder.spec.model_id)
         except Exception as ex:  # noqa: BLE001 — vector is optional
             try:
                 self.record_effect("intelligence.vector", None,
