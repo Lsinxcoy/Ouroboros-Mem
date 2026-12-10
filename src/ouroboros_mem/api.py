@@ -119,6 +119,42 @@ def _transactional(fn):
     return wrapper
 
 
+def _query_needs_structured(filters: dict, levels, expand: int, rerank, fusion,
+                            order: str, negative_only: bool) -> bool:
+    """Whether this query path may inspect ``structured`` before scoring.
+
+    Default item queries do not filter on structured fields and do not use
+    structured-aware expand/rerank/fusion/order paths, so their candidate
+    rows can skip JSON decoding. Any uncertain path keeps full rows.
+    """
+    if levels and tuple(levels) != ("item",):
+        return True
+    if expand or rerank is not None or fusion == "rrf" or order == "gravity":
+        return True
+    if negative_only:
+        return True
+    if not isinstance(filters, dict):
+        return True
+    structured_filters = {
+        "fresh_only", "kind", "tier", "node_type", "memory_type", "network",
+        "memory_tier", "source_type", "schema_unit", "skill_kind",
+        "include_factual", "min_importance", "min_authority", "depth",
+        "exclude_tainted", "since_ts",
+    }
+    return any(k in filters and filters.get(k) is not None
+               for k in structured_filters)
+
+
+def mode_needs_light_rows(core, relevance_mode) -> bool:
+    """Only the default bigram path scores from columns + content_bg.
+
+    BM25 and other modes may inspect payload-derived text/statistics, so
+    they keep the historical full-row behavior.
+    """
+    mode = str(relevance_mode or core._slot("relevance_mode", "bigram"))
+    return mode == "bigram"
+
+
 class MemoryCore:
     def __init__(self, db_path: str, *, clock=None, event_sink=None,
                  trust_threshold: float = 0.5, config: dict | None = None,
@@ -1963,6 +1999,22 @@ class MemoryCore:
             return {"indexed": indexed, "error": f"{type(ex).__name__}: {ex}"}
         return {"indexed": indexed, "model_id": mid}
 
+    def _hydrate_light_hits(self, hits: list[dict]) -> None:
+        """Restore full item payloads for returned hits after light scoring.
+
+        Candidate scoring deliberately skips JSON decoding for every row.
+        Only hits that survive conflict marking need their public
+        ``structured``/``provenance`` values, so fetch those by ID here.
+        Chunk hits are not lightweight item rows and are left untouched.
+        """
+        for hit in hits:
+            item = hit.get("item") if isinstance(hit, dict) else None
+            if not isinstance(item, dict) or item.get("kind") == "chunk":
+                continue
+            full = self._store.get(str(item.get("id") or ""))
+            if full is not None:
+                hit["item"] = full
+
     def _active(self, item_id: str, *, as_of: float | None, scope: str | None,
                 safe: bool) -> dict | None:
         it = self._store.get(str(item_id))
@@ -2456,6 +2508,7 @@ class MemoryCore:
             if max_tokens is None:
                 max_tokens = int(plan["token_budget"])
         rows = []
+        light_item_rows = False
         if levels is None:
             # 配置槽位（P3 §3.2c T1：索引/检索策略是可进化对象）。
             # 显式传参优先 —— 默认值只在调用方省略时生效，这样进化改 config
@@ -2465,11 +2518,21 @@ class MemoryCore:
         f = filters or {}
         if "item" in levels:
             # 归档过滤下推到 SQL，走 ix_items_tier
-            rows.extend(self._store.all_items(include_metric=False,
-                                              exclude_archived=True,
-                                              as_of=as_of if as_of is not None else now,
-                                              include_invalid=include_invalid,
-                                              schema_unit=f.get("schema_unit")))
+            load_light = (
+                unit == "item"
+                and mode_needs_light_rows(self, relevance_mode)
+                and not _query_needs_structured(f, levels, expand, rerank, fusion,
+                                                 order, negative_only)
+            )
+            rows.extend(self._store.all_items(
+                include_metric=False,
+                exclude_archived=True,
+                as_of=as_of if as_of is not None else now,
+                include_invalid=include_invalid,
+                schema_unit=f.get("schema_unit"),
+                include_structured=not load_light,
+                include_provenance=not load_light))
+            light_item_rows = load_light
         # 巩固把原 item 降为 archived（P2 §M5 ③），所以摘要必须可检索，
         # 否则「压完就查不到」——那是删记忆，不是巩固。
         if "chunk" in levels:
@@ -2625,6 +2688,8 @@ class MemoryCore:
                                      include_invalid=include_invalid)
         # T91：矛盾边入判定 —— 同时返回的互斥条目互相标记（`2605.09033` 的暴露面）。
         hits = self._mark_conflicts(hits, view_now)
+        if light_item_rows:
+            self._hydrate_light_hits(hits)
         # 被取代的条目也按字典序降级（`2602.00415` 的同一原则）；
         # hop-1 永远排在 hop-0 之后；冲突项排在无冲突项之后。
         hits.sort(key=lambda h: (h.get("breakdown", {}).get("violation") is not None,

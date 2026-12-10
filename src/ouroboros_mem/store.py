@@ -355,7 +355,9 @@ class Store:
                   exclude_archived: bool = False,
                   as_of: float | None = None,
                   include_invalid: bool = False,
-                  schema_unit: bool | None = None) -> list[dict]:
+                  schema_unit: bool | None = None,
+                  include_structured: bool = True,
+                  include_provenance: bool = True) -> list[dict]:
         """取条目。
 
         `exclude_archived` 必须下推到 SQL，而不是取回 Python 再过滤：
@@ -384,7 +386,9 @@ class Store:
             sql += " WHERE " + " AND ".join(conds)
         params = {"as_of": float(as_of)} if (as_of is not None and not include_invalid) else None
         cur = self._conn.execute(sql, params) if params else self._conn.execute(sql)
-        return [self._row(r) for r in cur.fetchall()]
+        return [self._row(r, include_structured=include_structured,
+                          include_provenance=include_provenance)
+                for r in cur.fetchall()]
 
     def metrics(self, metric: str) -> list[dict]:
         rows = self._conn.execute(
@@ -852,11 +856,21 @@ class Store:
 
     # ---- 内部 ----
     @staticmethod
-    def _row(row: sqlite3.Row) -> dict:
+    def _row(row: sqlite3.Row, *, include_structured: bool = True,
+             include_provenance: bool = True) -> dict:
         d = dict(row)
-        d["structured"] = json.loads(d["structured"]) if d.get("structured") else None
-        # T39：来源链按 JSON 返回（库里是文本，消费方不该自己再解析）
-        d["provenance"] = json.loads(d["provenance"]) if d.get("provenance") else None
+        if include_structured:
+            d["structured"] = json.loads(d["structured"]) if d.get("structured") else None
+        else:
+            # Lightweight retrieval candidates must not retain raw JSON text:
+            # downstream code treats a mapping/None as the structured value.
+            # Callers that need the payload hydrate only returned hits.
+            d["structured"] = None
+        if include_provenance:
+            # T39：来源链按 JSON 返回（库里是文本，消费方不该自己再解析）
+            d["provenance"] = json.loads(d["provenance"]) if d.get("provenance") else None
+        else:
+            d["provenance"] = None
         d["tainted"] = int(d.get("tainted") or 0)
         d["negative"] = bool(d.get("negative"))
         return d

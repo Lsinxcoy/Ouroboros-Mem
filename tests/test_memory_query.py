@@ -2,6 +2,24 @@
 import sqlite3
 
 
+def test_default_query_hydrates_structured_and_provenance(mem, src_ok):
+    """Light candidate scoring must not leak placeholder payloads."""
+    result = mem.write(
+        "semantic",
+        "target fact with structured payload",
+        src_ok,
+        structured={"entity": "target", "kind_note": "keep-me"},
+    )
+    hits = mem.query("target fact", k=3, track=False)
+    assert hits
+    assert hits[0]["item"]["id"] == result["id"]
+    assert hits[0]["item"]["structured"] == {
+        "entity": "target",
+        "kind_note": "keep-me",
+    }
+    assert isinstance(hits[0]["item"]["provenance"], dict)
+
+
 def test_metric_excluded_from_query(mem, src_ok):
     """kind=metric 不得进入普通检索结果（否则每次查询都返回一堆指标）。"""
     for i in range(3):
