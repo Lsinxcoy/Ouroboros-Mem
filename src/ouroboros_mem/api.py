@@ -3062,14 +3062,22 @@ class MemoryCore:
         return out[:k]
 
     def query_expanded(self, q: str, k: int = 8, *, expansion_limit: int = 3,
-                       max_df_ratio: float = 0.05, **kwargs) -> list[dict]:
+                       max_df_ratio: float = 0.05, rerank_expanded: bool | None = None,
+                       **kwargs) -> list[dict]:
         """P0-2：首轮结果原样保留，只追加扩展词召回到的新 id。
 
         这是 recall-side 扩展，不重排首轮；扩展异常时 fail-open 返回首轮。
+
+        R7（SAG2 `2610.22588` §3，bench `sag2.py:732-753/:985`）：多 term 时
+        按 term 轮询交错取数防热词吞没；hop0 头部 `min(5,k)` 条标记
+        ``breakdown["protected"]``（仅克隆，不改原 hit）。R5：slot
+        ``expansion_rerank``（默认 False）开时，`base∪extra` 同池按融合分
+        重排、protected 头部钉住、DPP 只动 top10；无二次召回。
         """
         args = dict(kwargs)
         args.pop("track", None)
         args.pop("return_meta", None)
+        args.pop("rerank_expanded", None)
         args["record_event"] = False
         base = self.query(q, k=max(k, 32), track=False, **args)
         if not base:
@@ -3082,13 +3090,23 @@ class MemoryCore:
                                           as_of=now)
             rows += self._store.all_chunks(as_of=now)
             stats = CorpusStats([str(r.get("content") or "") for r in rows])
-            seeds = [str((h.get("item") or {}).get("content") or "") for h in base[:2]]
+            seed_hits = base[:2]
+            seeds = [str((h.get("item") or {}).get("content") or "") for h in seed_hits]
+            seed_scores = [float(h.get("score") or 0.0) for h in seed_hits]
             terms = expand_terms(q, seeds, stats, limit=expansion_limit,
-                                 max_df_ratio=max_df_ratio)
+                                 max_df_ratio=max_df_ratio, seed_scores=seed_scores)
             seen = {str((h.get("item") or {}).get("id")) for h in base}
-            extra: list[dict] = []
+            per_term: list[list[dict]] = []
             for term in terms:
-                for h in self.query(term, k=max(k, 32), track=False, **args):
+                per_term.append(self.query(term, k=max(k, 32), track=False, **args))
+            # R7: round-robin interleave across per-term lists (sag2.py:732-753).
+            extra: list[dict] = []
+            depth = max((len(lst) for lst in per_term), default=0)
+            for rank in range(depth):
+                for ti, lst in enumerate(per_term):
+                    if rank >= len(lst):
+                        continue
+                    h = lst[rank]
                     iid = str((h.get("item") or {}).get("id"))
                     if iid in seen:
                         continue
@@ -3096,9 +3114,36 @@ class MemoryCore:
                     clone = dict(h)
                     clone["breakdown"] = dict(h.get("breakdown") or {})
                     clone["breakdown"]["expansion"] = True
-                    clone["breakdown"]["expansion_term"] = term
+                    clone["breakdown"]["expansion_term"] = terms[ti]
                     extra.append(clone)
-            out = (base + extra)[:k]
+            # R7: mark hop0 protected head on clones only (base dicts untouched).
+            protected_n = min(5, k, len(base))
+            out_base: list[dict] = []
+            for idx, h in enumerate(base[:protected_n]):
+                clone = dict(h)
+                clone["breakdown"] = dict(h.get("breakdown") or {})
+                if idx < protected_n:
+                    clone["breakdown"]["protected"] = True
+                out_base.append(clone)
+            out_base += base[protected_n:]
+            merged = out_base + extra
+            rerank = (bool(rerank_expanded) if rerank_expanded is not None
+                      else bool(self._slot("expansion_rerank", False)))
+            if rerank and extra:
+                # R5: same-pool re-sort by fused score, protected head pinned.
+                head = [h for h in merged if h.get("breakdown", {}).get("protected")]
+                rest = [h for h in merged if not h.get("breakdown", {}).get("protected")]
+                rest.sort(key=lambda h: (-float(h.get("score") or 0.0),
+                                         str((h.get("item") or {}).get("id") or "")))
+                pooled = head + rest
+                merged = dpp_order(pooled, top_n=10) if len(pooled) >= 3 else pooled
+                if head:
+                    # Keep the protected block as a contiguous prefix after
+                    # DPP (extras may not precede it; tail keeps DPP order).
+                    pinned = [h for h in merged if h.get("breakdown", {}).get("protected")]
+                    tail = [h for h in merged if not h.get("breakdown", {}).get("protected")]
+                    merged = pinned + tail
+            out = merged[:k]
             self._record_event(q, k, out, "expanded")
             return out
         except Exception:

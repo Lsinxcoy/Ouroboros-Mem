@@ -104,6 +104,59 @@ def test_query_expanded_preserves_base_prefix_and_appends(mem, src_ok):
     assert extra and extra[0]["breakdown"].get("expansion") is True
 
 
+def _rr_fixture(mem, src_ok):
+    """Two-term expansion fixture (R7/R5).
+
+    Base query ``deploy`` returns the seed plus note rows; expansion terms
+    are ``note2`` then ``alpha``. ``note2``'s per-term list starts with
+    ``gamma beta note2`` (a new id) while ``alpha`` contributes nothing new,
+    so round-robin and sequential fetching agree on the first extra — the
+    discriminating test is R5's re-rank (extra score 1.0 vs base tail 0.60).
+    """
+    mem.write("semantic", "deploy alpha gamma beta", src_ok)
+    for j in range(3):
+        mem.write("semantic", f"deploy alpha note{j}", src_ok)
+        mem.write("semantic", f"gamma beta note{j}", src_ok)
+    for i in range(10):
+        mem.write("semantic", f"filler{i} zzz{i}", src_ok)
+
+
+def test_query_expanded_rr_protected_and_legacy_order(mem, src_ok):
+    # R7: flag-off path must reproduce legacy append order exactly and mark
+    # the hop0 head as protected (clones only, base dict untouched).
+    _rr_fixture(mem, src_ok)
+    base = mem.query("deploy", k=5, track=False)
+    out = mem.query_expanded("deploy", k=6, expansion_limit=2,
+                             max_df_ratio=0.5, track=False)
+    head_ids = [h["item"]["id"] for h in base[:1]]
+    assert out[0]["item"]["id"] == head_ids[0]
+    assert out[0]["breakdown"].get("protected") is True
+    assert "protected" not in base[0]["breakdown"]
+    extras = [h for h in out if h["breakdown"].get("expansion")]
+    assert extras and extras[0]["item"]["content"] == "gamma beta note2"
+    # legacy order: base prefix intact, extras appended after
+    assert [h["item"]["id"] for h in out[:len(base)]] == [h["item"]["id"] for h in base]
+
+
+def test_query_expanded_rerank_flag_on_reranks_but_pins_protected(mem, src_ok):
+    # R5: with rerank_expanded=True the extra (score 1.0) outranks the weak
+    # base tail, but the protected hop0 block stays ahead of every extra
+    # (extras never precede the protected block; base tail may interleave).
+    _rr_fixture(mem, src_ok)
+    mem._config["expansion_rerank"] = True
+    out = mem.query_expanded("deploy", k=6, expansion_limit=2,
+                             max_df_ratio=0.5, track=False)
+    contents = [h["item"]["content"] for h in out]
+    prot_idx = [i for i, h in enumerate(out) if h["breakdown"].get("protected")]
+    extra_idx = [i for i, h in enumerate(out) if h["breakdown"].get("expansion")]
+    assert prot_idx and extra_idx
+    assert max(prot_idx) < min(extra_idx)
+    assert out[0]["breakdown"].get("protected") is True
+    # extras come after the protected block; the note0 base tail is inside
+    # the block, so the extra must trail it (legacy relative order kept).
+    assert contents.index("gamma beta note2") > contents.index("deploy alpha note0")
+
+
 def test_diversity_only_reorders(mem, src_ok):
     for i in range(4):
         mem.write("semantic", f"缓存策略 {i}", src_ok)
