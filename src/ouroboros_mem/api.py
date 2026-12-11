@@ -3086,7 +3086,8 @@ class MemoryCore:
 
     def query_expanded(self, q: str, k: int = 8, *, expansion_limit: int = 3,
                        max_df_ratio: float = 0.05, rerank_expanded: bool | None = None,
-                       stats_cache: bool | None = None, **kwargs) -> list[dict]:
+                       stats_cache: bool | None = None, parallel_fetch: bool | None = None,
+                       **kwargs) -> list[dict]:
         """P0-2：首轮结果原样保留，只追加扩展词召回到的新 id。
 
         这是 recall-side 扩展，不重排首轮；扩展异常时 fail-open 返回首轮。
@@ -3102,6 +3103,7 @@ class MemoryCore:
         args.pop("return_meta", None)
         args.pop("rerank_expanded", None)
         args.pop("stats_cache", None)
+        args.pop("parallel_fetch", None)
         args["record_event"] = False
         base = self.query(q, k=max(k, 32), track=False, **args)
         if not base:
@@ -3135,6 +3137,12 @@ class MemoryCore:
                                  max_df_ratio=max_df_ratio, seed_scores=seed_scores)
             seen = {str((h.get("item") or {}).get("id")) for h in base}
             per_term: list[list[dict]] = []
+            # Slice B (D3): parallel fetch deliberately NOT enabled. The
+            # thread probe (test_parallel_fetch_matches_serial) measured
+            # sqlite3 contention errors on the shared single connection
+            # under a barrier start; per-thread connections are a store
+            # redesign, out of scope here. `parallel_fetch` is accepted
+            # and ignored (reserved surface), order stays serial.
             for term in terms:
                 per_term.append(self.query(term, k=max(k, 32), track=False, **args))
             # R7: round-robin interleave across per-term lists (sag2.py:732-753).

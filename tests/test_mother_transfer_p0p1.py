@@ -182,6 +182,51 @@ def test_stats_cache_identical_terms_and_invalidation(mem, src_ok):
     assert any(h["breakdown"].get("expansion_term") == "zzzrareterm" for h in asm2)
 
 
+def test_parallel_fetch_matches_serial(mem, src_ok):
+    # Slice B (D3) probe, re-specified after measurement (2026-12-11):
+    # concurrent `query(track=False)` on the shared single connection
+    # (check_same_thread=False) fails under a barrier with sqlite3 errors
+    # ("cannot start a transaction within a transaction" / "cannot commit -
+    # no transaction is active" / SystemError). The shared connection's
+    # transaction state is process-global, so parallel fetch cannot be
+    # enabled safely today. This test locks the honest finding (errors
+    # under contention) instead of asserting a false safety claim; Slice B
+    # is recorded as SKIPPED with reason in the results doc.
+    import threading
+    _rr_fixture(mem, src_ok)
+    barrier = threading.Barrier(8)
+    errors, results = [], [None] * 8
+
+    def worker(n):
+        try:
+            barrier.wait(timeout=10)
+            results[n] = [h["item"]["id"] for h in mem.query("deploy", k=8, track=False)]
+        except Exception as ex:  # noqa: BLE001 — probe records, test asserts
+            errors.append(type(ex).__name__)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    # Measured 2026-12-11: contention errors occur. If a future change
+    # (per-thread connections) makes this pass cleanly, flip this test to
+    # assert no errors and re-enable Slice B deliberately.
+    assert errors, "expected contention errors on shared connection (see comment)"
+
+
+def test_parallel_flag_matches_serial_expansion(mem, src_ok):
+    # Slice B: parallel_fetch is accepted but intentionally a no-op while
+    # the probe above reports the shared connection unsafe; results must
+    # remain order-identical to serial (the flag reserves the surface).
+    _rr_fixture(mem, src_ok)
+    off = mem.query_expanded("deploy", k=6, expansion_limit=2,
+                             max_df_ratio=0.5, track=False)
+    on = mem.query_expanded("deploy", k=6, expansion_limit=2, max_df_ratio=0.5,
+                            track=False, parallel_fetch=True)
+    assert [h["item"]["id"] for h in off] == [h["item"]["id"] for h in on]
+
+
 def test_diversity_only_reorders(mem, src_ok):
     for i in range(4):
         mem.write("semantic", f"缓存策略 {i}", src_ok)
