@@ -51,6 +51,7 @@ class OpenAIEmbedder:
         normalize: bool = True,
         max_retries: int = 2,
         backoff: float = 0.25,
+        keep_alive: str | int | None = None,
     ) -> None:
         base = str(base_url or "").strip().rstrip("/")
         if not base:
@@ -72,6 +73,11 @@ class OpenAIEmbedder:
         self.batch_size = int(batch_size)
         self.max_retries = int(max_retries)
         self.backoff = max(0.0, float(backoff))
+        # Ollama keep_alive: sent only when the caller opts in. "-1" pins
+        # the model in memory (no unload/reload latency spikes); a duration
+        # string ("10m") or seconds int bounds it. None keeps the OpenAI
+        # wire shape untouched for non-Ollama endpoints.
+        self.keep_alive = keep_alive
         self.spec = EmbeddingSpec(
             model_id=self.model, dim=int(dim), normalize=bool(normalize)
         )
@@ -102,6 +108,14 @@ class OpenAIEmbedder:
         normalize = str(values.get("OURO_EMBED_NORMALIZE", "1")).lower() not in {
             "0", "false", "no", "off",
         }
+        keep_alive_raw = values.get("OURO_EMBED_KEEP_ALIVE")
+        keep_alive: str | int | None = None
+        if keep_alive_raw is not None and str(keep_alive_raw).strip() != "":
+            raw = str(keep_alive_raw).strip()
+            try:
+                keep_alive = int(raw)
+            except ValueError:
+                keep_alive = raw
         return cls(
             base_url=values.get("OURO_EMBED_BASE_URL", "http://127.0.0.1:11434/v1"),
             model=values.get("OURO_EMBED_MODEL", "nomic-embed-text"),
@@ -111,6 +125,7 @@ class OpenAIEmbedder:
             batch_size=int(values.get("OURO_EMBED_BATCH_SIZE", "32")),
             normalize=normalize,
             max_retries=int(values.get("OURO_EMBED_MAX_RETRIES", "2")),
+            keep_alive=keep_alive,
         )
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
@@ -127,6 +142,8 @@ class OpenAIEmbedder:
 
     def _request(self, batch: list[str]) -> list[list[float]]:
         payload = {"model": self.model, "input": batch}
+        if self.keep_alive is not None:
+            payload["keep_alive"] = self.keep_alive
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self.api_key:

@@ -203,3 +203,31 @@ def test_close_is_idempotent_and_reopenable(fake_endpoint):
     assert len(embedder.embed(["world"])) == 1
     embedder.close()
 
+
+def test_keep_alive_sent_only_when_configured(fake_endpoint):
+    """Ollama keep_alive: forwarded verbatim when set; the default wire
+    shape has no keep_alive key (non-Ollama endpoints unaffected)."""
+    url, state = fake_endpoint
+    pinned = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
+                            max_retries=0, keep_alive=-1)
+    state.embedders.append(pinned)
+    pinned.embed(["hello"])
+    assert state.calls[-1].get("keep_alive") == -1
+    pinned.close()
+
+    plain = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
+                           max_retries=0)
+    state.embedders.append(plain)
+    plain.embed(["hello"])
+    assert "keep_alive" not in state.calls[-1]
+    plain.close()
+
+
+def test_from_env_keep_alive_parsing(monkeypatch):
+    monkeypatch.setenv("OURO_EMBED_KEEP_ALIVE", "-1")
+    assert OpenAIEmbedder.from_env().keep_alive == -1
+    monkeypatch.setenv("OURO_EMBED_KEEP_ALIVE", "10m")
+    assert OpenAIEmbedder.from_env().keep_alive == "10m"
+    monkeypatch.setenv("OURO_EMBED_KEEP_ALIVE", "")
+    assert OpenAIEmbedder.from_env().keep_alive is None
+
