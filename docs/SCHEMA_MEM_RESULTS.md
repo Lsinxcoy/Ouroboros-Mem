@@ -453,6 +453,29 @@ seeing results.
 - If the rule fails: no production switch; the next step is embedding
   endpoint/host work, not a threshold change or a smaller schema scan cap.
 
+### Outcome — rule **not met** (2026-12-11)
+
+| run | delta | CI low | p95 ratio | eligible | units / links | failed calls |
+|---|---:|---:|---:|---|---:|---:|
+| #3 | +0.15308 | 0.13232 | 2.0172 | false | 16,816 / 4,190 | 0 / 592 |
+| #4 | +0.15854 | 0.13732 | 2.1012 | false | 17,010 / 4,160 | 0 / 593 |
+| #5 | +0.15501 | 0.13325 | 1.7560 | true | 16,892 / 4,169 | 0 / 592 |
+
+- Rule 1 **fails**: runs #3 and #4 exceed the 2× p95 line (median 2.0172,
+  maximum 2.1012; rule 3 also fails).
+- Rules 2 and 4 **pass**: every CI lower bound > 0; failed-call rate 0% in
+  all three runs (JSON repair retry kept a malformed reply from dropping
+  units; no run is `degraded`).
+- The recall gain remains stable (delta 0.153–0.159). The failure is
+  latency only, and it straddles the line: ratios across all five muse-era
+  measurements are 1.815 / 1.938 / 1.994 (eco) / 2.0172 / 2.1012.
+- Per-sample eligibility stays unstable (4/10, 2/10, 5/10), again driven by
+  retrieval p95 variance, not recall.
+
+**Decision: no production switch.** The pre-registered path forward is
+embedding endpoint/host work; the gate threshold is unchanged. Flags stay
+off.
+
 ## Commands
 
 ```bash
