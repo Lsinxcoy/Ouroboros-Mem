@@ -367,6 +367,44 @@ Caveats: this full run is eco-extracted; the earlier conv-26 single-sample
 numbers used v4-flash extraction and are **not directly comparable**.
 Flags stay off; no default switch is proposed.
 
+## Muse repeat runs — two consecutive full gates
+
+Two back-to-back full gates with a different extractor
+(`muse-ember-1.1-free` via opencode-go, OpenAI SDK transport with the
+`x-opencode-session` header), same corpus, same linker, same embedder.
+The launcher is kept out of the repo (measurement scaffolding).
+
+| run | delta recall@5 | 95% CI | p95 ratio | per-sample eligible | units / links | extractor error |
+|---|---:|---|---:|---:|---|---|
+| eco | +0.15333 | [0.13199, 0.17330] | 1.994 | 7/10 | 15,236 / 3,797 | HTTP 524 |
+| muse #1 | +0.15249 | [0.13094, 0.17223] | 1.815 | 7/10 | 16,854 / 4,229 | none |
+| muse #2 | +0.15810 | [0.13622, 0.17794] | 1.938 | 3/10 | 15,581 / 3,759 | JSONDecodeError |
+
+Both muse rounds pass the pre-registered gate. The recall gain replicates
+across extractor models (delta ≈ 0.152–0.158 in all three runs), so the
+effect is not specific to the eco extractor.
+
+What is **not** stable:
+
+- **Per-sample eligibility** swings 7/10 → 3/10 between identical muse
+  rounds. The schema-arm recall is nearly identical across rounds
+  (e.g. conv-41 0.3914 in both; conv-43 0.4168 in both); the swing is
+  driven by retrieval p95 noise (baseline p95 60.2 → 72.8 ms, schema
+  109.3 → 141.1 ms). At this latency scale the per-sample gate is too
+  noisy to be a decision unit; the aggregate gate is.
+- The p95 ratio stays near the 2× line (1.815 / 1.938 / 1.994) and is
+  machine-load sensitive. It passes, but not with a stable margin.
+- Extraction reliability is not solved: eco lost calls to HTTP 524, muse
+  #2 hit one malformed JSON response. In muse #2 conv-42 fell to 433
+  units (vs 1,721 in run #1) yet its recall was unchanged (0.3344 vs
+  0.3274), so the damage was masked by redundancy — not a reason to
+  ignore the failure path.
+
+Conclusion: the mechanism's recall advantage is reproducible across
+extractor models; its latency gate passes repeatedly but narrowly. Flags
+stay off; a production switch would first need extraction-failure
+handling and a latency margin that survives machine noise.
+
 ## Commands
 
 ```bash
