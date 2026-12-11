@@ -68,6 +68,26 @@ dashboard.
 Every capability has a consumer, a test, a failure semantic, and a rollback.
 New behavior is off unless explicitly enabled.
 
+**Expansion retrieval (opt-in, SAG2-derived).** `query_expanded()` takes
+first-pass hits, derives expansion terms, and recalls new ids without
+replacing the first-pass order. Three borrowed mechanisms, all default-off
+or backward-compatible:
+
+- **Weighted expansion terms** (`expand_terms(..., seed_scores=...)`): SAG2's
+  `(1+log tf)·idf·(1+context)·(0.5+0.5·seed/max)` weighting; `seed_scores=None`
+  keeps the legacy `idf × seed_frequency` ranking.
+- **Round-robin fetching + protected head**: multiple expansion terms are
+  interleaved one hit at a time (a hot term cannot swallow every slot), and
+  the first-pass head is stamped `breakdown["protected"]`.
+- **Opt-in re-ranking** (`rerank_expanded=True` or slot `expansion_rerank`):
+  the merged pool is re-sorted by fused score with the protected block pinned
+  as a prefix and DPP diversity applied to the top 10 only. No second recall
+  round, so the p95 gate methodology is unchanged.
+
+The lexical-only path (`query(..., relevance_mode="bm25")`, no embedder
+required) serves as the diagnostic comparison arm for those channels; it is
+measured, not gated.
+
 ## Quickstart
 
 ```bash

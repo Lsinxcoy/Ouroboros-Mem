@@ -65,6 +65,14 @@
 
 每个能力都有消费者、测试、失败语义和回滚。新行为默认关闭，显式开启才生效。
 
+**扩展检索（opt-in，借鉴自 SAG2）。** `query_expanded()` 取首轮命中、派生扩展词、召回新 id 且不改首轮顺序。三个借鉴机制，默认关闭或向后兼容：
+
+- **扩展词加权**（`expand_terms(..., seed_scores=...)`）：SAG2 的 `(1+log tf)·idf·(1+context)·(0.5+0.5·seed/max)`；`seed_scores=None` 时保持旧的 `idf × seed_frequency` 排序。
+- **逐词轮询 + 头部保护**：多个扩展词逐条交错取数（热词不能吞掉所有名额），首轮头部标记 `breakdown["protected"]`。
+- **opt-in 重排**（`rerank_expanded=True` 或槽位 `expansion_rerank`）：合并池按融合分重排，protected 块钉住为前缀，DPP 多样性仅作用于前 10 名。无二次召回，p95 门口径不变。
+
+纯词法路径（`query(..., relevance_mode="bm25")`，无需 embedder）作为这些通道的诊断对照臂：只测量，不设门。
+
 ## 快速开始
 
 ```bash
