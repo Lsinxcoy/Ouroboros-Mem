@@ -3087,7 +3087,7 @@ class MemoryCore:
     def query_expanded(self, q: str, k: int = 8, *, expansion_limit: int = 3,
                        max_df_ratio: float = 0.05, rerank_expanded: bool | None = None,
                        stats_cache: bool | None = None, parallel_fetch: bool | None = None,
-                       **kwargs) -> list[dict]:
+                       expansion_gate: dict | None = None, **kwargs) -> list[dict]:
         """P0-2：首轮结果原样保留，只追加扩展词召回到的新 id。
 
         这是 recall-side 扩展，不重排首轮；扩展异常时 fail-open 返回首轮。
@@ -3104,11 +3104,45 @@ class MemoryCore:
         args.pop("rerank_expanded", None)
         args.pop("stats_cache", None)
         args.pop("parallel_fetch", None)
+        args.pop("expansion_gate", None)
         args["record_event"] = False
         base = self.query(q, k=max(k, 32), track=False, **args)
         if not base:
             self._record_event(q, k, [], "expanded")
             return []
+        # Slice C (D1): expansion gate. Only the *expansion* stage is gated;
+        # the base query always runs, so a confident head can only save
+        # expansion cost, never base recall. Decision recorded on clones.
+        gate_cfg = expansion_gate if isinstance(expansion_gate, dict) else self._slot("expansion_gate", {})
+        gate_features: dict | None = None
+        gate_skip = False
+        if isinstance(gate_cfg, dict) and gate_cfg.get("enabled"):
+            from .expansion import lexical_features as _lex_feats
+            gate_features = _lex_feats(base)
+            gate_skip = (float(gate_features["top1"]) >= float(gate_cfg.get("top1_min", 0.9))
+                         and float(gate_features["top1_gap_ratio"]) >= float(gate_cfg.get("gap_min", 0.3)))
+            try:
+                self.record_effect("expansion.gate", None, execution_mode="query",
+                                   effect_status="skipped" if gate_skip else "expanded",
+                                   detail={"features": gate_features})
+            except Exception:  # noqa: BLE001 — audit is best-effort
+                pass
+        if gate_skip:
+            out_base: list[dict] = []
+            for idx, h in enumerate(base[:min(5, k, len(base))]):
+                clone = dict(h)
+                clone["breakdown"] = dict(h.get("breakdown") or {})
+                clone["breakdown"]["protected"] = True
+                clone["breakdown"]["gate"] = {"expanded": False, "features": gate_features}
+                out_base.append(clone)
+            for h in base[min(5, k, len(base)):]:
+                clone = dict(h)
+                clone["breakdown"] = dict(h.get("breakdown") or {})
+                clone["breakdown"]["gate"] = {"expanded": False, "features": gate_features}
+                out_base.append(clone)
+            out = out_base[:k]
+            self._record_event(q, k, out, "expanded")
+            return out
         try:
             from .bm25 import CorpusStats
             now = self._clock()

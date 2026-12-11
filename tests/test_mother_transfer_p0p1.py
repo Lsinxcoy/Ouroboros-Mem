@@ -227,6 +227,39 @@ def test_parallel_flag_matches_serial_expansion(mem, src_ok):
     assert [h["item"]["id"] for h in off] == [h["item"]["id"] for h in on]
 
 
+def test_lexical_features_and_gate_skip(mem, src_ok):
+    # Slice C (D1): score-distribution features + expansion gate.
+    from ouroboros_mem.expansion import lexical_features
+    hits = [{"score": 1.0}, {"score": 0.5}, {"score": 0.25}, {"score": 0.25}]
+    f = lexical_features(hits)
+    assert f["n"] == 4
+    assert f["top1"] == 1.0
+    assert abs(f["top1_gap_ratio"] - 0.5) < 1e-9
+    # top1_top5_ratio = top1 / mean(top5) = 1.0 / mean(1.0,0.5,0.25,0.25)=0.5 -> 2.0
+    assert abs(f["top1_top5_ratio"] - 2.0) < 1e-9
+    assert abs(f["head_mean"] - (1.0 + 0.5 + 0.25) / 3) < 1e-9
+
+    # strong head: single exact hit -> gate skips expansion entirely
+    mem.write("semantic", "deploy alpha gamma beta", src_ok)
+    for i in range(40):
+        mem.write("semantic", f"filler{i} words", src_ok)
+    calls = {"n": 0}
+    real_query = mem.query
+
+    def counting_query(q, *a, **kw):
+        calls["n"] += 1
+        return real_query(q, *a, **kw)
+
+    mem.query = counting_query
+    mem._config["expansion_gate"] = {"enabled": True, "top1_min": 0.9, "gap_min": 0.3}
+    before = calls["n"]
+    out = mem.query_expanded("deploy alpha", k=5, expansion_limit=2,
+                             max_df_ratio=0.5, track=False)
+    # base query only (1 call); expansion queries skipped
+    assert calls["n"] - before == 1
+    assert out[0]["breakdown"].get("gate", {}).get("expanded") is False
+
+
 def test_diversity_only_reorders(mem, src_ok):
     for i in range(4):
         mem.write("semantic", f"缓存策略 {i}", src_ok)

@@ -33,6 +33,39 @@ def _sentences(text: str) -> list[str]:
     return [s for s in _SENTENCES.split(str(text or "")) if s.strip()]
 
 
+def lexical_features(hits: list[dict] | None) -> dict:
+    """Score-distribution features of a hit list (Slice C / D1).
+
+    Borrowed surface from RegimeAbstain (arXiv `2609.22056`): features of
+    the ANN score distribution that carry mutual information about
+    retrieval success, computable with no extra model call. This core
+    ships the features and recording only — no fitted weights, no
+    calibration claim (fitting needs labeled bench data, deferred).
+
+    ``top1_gap_ratio`` = (top1 - top2) / top1 (1.0 when only one hit);
+    ``top1_top5_ratio`` = top1 / mean(top5); ``head_mean`` = mean of top3.
+    Empty input returns zeros (n=0) — never raises.
+    """
+    scores = [float(h.get("score") or 0.0) for h in (hits or [])
+              if isinstance(h, dict)]
+    scores.sort(reverse=True)
+    n = len(scores)
+    if n == 0:
+        return {"n": 0, "top1": 0.0, "top1_gap_ratio": 0.0,
+                "top1_top5_ratio": 0.0, "head_mean": 0.0}
+    top1 = scores[0]
+    gap = 1.0 if n == 1 else (top1 - scores[1]) / top1 if top1 > 0 else 0.0
+    head = scores[:3]
+    top5 = scores[:5]
+    return {
+        "n": n,
+        "top1": float(top1),
+        "top1_gap_ratio": float(gap),
+        "top1_top5_ratio": float(top1 / (sum(top5) / len(top5))) if top5 and sum(top5) > 0 else 0.0,
+        "head_mean": float(sum(head) / len(head)),
+    }
+
+
 def expand_terms(query: str, seeds: list[str] | None, stats: CorpusStats | None,
                  *, limit: int = 3, max_df_ratio: float = 0.05,
                  seed_scores: list[float] | None = None) -> list[str]:
