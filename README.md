@@ -88,6 +88,20 @@ The lexical-only path (`query(..., relevance_mode="bm25")`, no embedder
 required) serves as the diagnostic comparison arm for those channels; it is
 measured, not gated.
 
+**Efficiency slots (opt-in, default off).** Three measured directions:
+
+- `expansion_stats_cache`: fingerprint-invalidated `CorpusStats` cache for
+  expansion (exact invalidation, measured −21% p50 on a 281-item fixture).
+- `expansion_gate` (`{"enabled": true, "top1_min": …, "gap_min": …}`):
+  skips the expansion stage only when the first-pass head is confident
+  (score-distribution features recorded in `breakdown["gate"]` and an
+  `expansion.gate` audit effect). The base query always runs; no fitted
+  weights are shipped.
+- `parallel_fetch`: reserved no-op. A barrier-start thread probe measured
+  `sqlite3` contention errors on the shared single connection, so parallel
+  per-term fetching stays disabled until the store gains per-thread
+  connections (see `test_parallel_fetch_matches_serial`).
+
 ## Quickstart
 
 ```bash

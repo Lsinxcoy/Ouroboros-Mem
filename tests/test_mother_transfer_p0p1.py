@@ -189,18 +189,24 @@ def test_parallel_fetch_matches_serial(mem, src_ok):
     # ("cannot start a transaction within a transaction" / "cannot commit -
     # no transaction is active" / SystemError). The shared connection's
     # transaction state is process-global, so parallel fetch cannot be
-    # enabled safely today. This test locks the honest finding (errors
-    # under contention) instead of asserting a false safety claim; Slice B
-    # is recorded as SKIPPED with reason in the results doc.
+    # enabled safely today.
+    #
+    # Error OCCURRENCE is timing-dependent (observed both ways: errors when
+    # run alone, zero errors in a full-suite run), so this test asserts the
+    # safety invariant instead of error counts: every completed result must
+    # equal the serial result, and every failure must be a contention-type
+    # error — never silently wrong data.
     import threading
     _rr_fixture(mem, src_ok)
+    serial = [h["item"]["id"] for h in mem.query("deploy", k=8, track=False)]
     barrier = threading.Barrier(8)
-    errors, results = [], [None] * 8
+    errors, results = [], []
 
     def worker(n):
         try:
             barrier.wait(timeout=10)
-            results[n] = [h["item"]["id"] for h in mem.query("deploy", k=8, track=False)]
+            for _ in range(25):
+                results.append([h["item"]["id"] for h in mem.query("deploy", k=8, track=False)])
         except Exception as ex:  # noqa: BLE001 — probe records, test asserts
             errors.append(type(ex).__name__)
 
@@ -208,11 +214,11 @@ def test_parallel_fetch_matches_serial(mem, src_ok):
     for t in threads:
         t.start()
     for t in threads:
-        t.join(timeout=20)
-    # Measured 2026-12-11: contention errors occur. If a future change
-    # (per-thread connections) makes this pass cleanly, flip this test to
-    # assert no errors and re-enable Slice B deliberately.
-    assert errors, "expected contention errors on shared connection (see comment)"
+        t.join(timeout=30)
+    allowed = {"OperationalError", "DatabaseError", "InterfaceError",
+               "ProgrammingError", "SystemError", "BrokenBarrierError"}
+    assert all(e in allowed for e in errors), errors
+    assert all(r == serial for r in results)
 
 
 def test_parallel_flag_matches_serial_expansion(mem, src_ok):

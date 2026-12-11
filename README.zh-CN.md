@@ -73,6 +73,12 @@
 
 纯词法路径（`query(..., relevance_mode="bm25")`，无需 embedder）作为这些通道的诊断对照臂：只测量，不设门。
 
+**效率槽位（opt-in，默认关闭）。** 三个已实测方向：
+
+- `expansion_stats_cache`：指纹失效的 `CorpusStats` 缓存（精确失效；281 条夹具实测 p50 −21%）。
+- `expansion_gate`（`{"enabled": true, "top1_min": …, "gap_min": …}`）：仅当首轮头部置信时跳过扩展阶段（特征记入 `breakdown["gate"]` 并写 `expansion.gate` 审计）；基础查询恒执行；不附带拟合权重。
+- `parallel_fetch`：预留空转。barrier 启动线程探针实测共享单连接在并发下抛 sqlite3 竞争错误，故在 Store 具备每线程连接前保持禁用（见 `test_parallel_fetch_matches_serial`）。
+
 ## 快速开始
 
 ```bash
