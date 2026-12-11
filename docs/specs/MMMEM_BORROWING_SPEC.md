@@ -1,8 +1,8 @@
 # MMMem 借用方案 — 任务感知经验巩固（2611.30287）
 
-- 版本：v2（2026-12-11，吸收 Search-RSI 四启发，见 §3.7）
+- 版本：v3（2026-12-11，新增 SAG2 四借鉴 R5–R8；R1–R4 见 §3.7）
 - 对象：`E:/Ouroboros Mem`（`src/ouroboros_mem/`）
-- 论文锚：arXiv:2611.30287《MMMem: Self-Improving Agents with Task-Aware Multimodal Experience Consolidation》（§3.3 经验巩固/留存门、§4.3 消融、§5 Limitations）；arXiv:2611.27780v2《Search-RSI》（§3.2 不可达负样本、§4.1 前沿诊断 Eq.4、§4.2 同步支撑注入、§4.3 策略引导准入）。数字均为论文自报，未独立复测；本方案只借机制，不借数字预期。
+- 论文锚：arXiv:2611.30287《MMMem: Self-Improving Agents with Task-Aware Multimodal Experience Consolidation》（§3.3 经验巩固/留存门、§4.3 消融、§5 Limitations）；arXiv:2611.27780v2《Search-RSI》（§3.2 不可达负样本、§4.1 前沿诊断 Eq.4、§4.2 同步支撑注入、§4.3 策略引导准入）；arXiv:2610.22588v2《SAG2: Embedding-Free Multi-Hop Retrieval with BM25 and Decision Models》（方法见报告 §3、评测见 §4；实现以官方 bench `sag2.py` 1048 行为准。桌面端 SAG-Wiki 为产品实现，不作机制引用）。数字均为论文自报，未独立复测；本方案只借机制，不借数字预期。
 - 纪律：先固化（本文件）→ 再实现 → 再验证。新能力默认关闭、fail-open；schema 纯增量；核心零第三方依赖、不调 LLM/网络。
 
 ---
@@ -21,6 +21,10 @@
 | Search-RSI 逐跳分歧定位（§4.1 Eq.4/§4.3 Eq.7） | **借（R2，见 §3.7）** | schema 链路逐跳命中率单独记，定位塌在哪一跳 |
 | Search-RSI 同步支撑注入 stage-then-commit（§4.2） | **印证并借（R3，见 §3.7）** | 与本方案 staging 同构；借“只提交被保留候选的证据”约束防索引污染 |
 | Search-RSI 前沿配额（§4.1） | **部分借（R4，见 §3.7）** | 只借方差打分式做巩固优先级，不引入任务合成与训练准入 |
+| SAG2 扩展后重打分（§3：Jev 每轮对 `protected∪carried∪candidates` 全池重打分） | **借（R5，见 §3.8）** | `query_expanded` 现不重排；以现有融合分重打分（无 Jev），flag 开关与现行并存 |
+| SAG2 扩展词加权 `(1+log tf)·idf·(1+ctx)·(0.5+0.5·seed/max)`（sag2.py:638-646） | **借（R6，见 §3.8）** | 纯计算，与 `expand_terms` 接口兼容，零新依赖 |
+| SAG2 逐词轮询交错 + hop0 top-5 保护（§3、sag2.py:985/732-753） | **借（R7，见 §3.8）** | 扩展取数按 term 轮询；hop0 头部名额在重打分时不被挤出 |
+| SAG2 embedding-free 定位（§4：索引零模型调用、规模化对照） | **部分借（R8，见 §3.8）** | lexical-only 快速路径 + p95 对照臂；不以其语料数字设本仓门槛 |
 
 ## 2. 现状映射（已核代码，非印象）
 
@@ -36,6 +40,10 @@
 | 巩固继承 | `consolidate()` api.py:3573-3593（parents/tainted=max/authority=min 全继承） | 已达标，是经验写入的范式（§4） |
 | 旁表模式 | `belief_state` schema.py:211（item_id 主键旁表） | 经验状态照此模式加旁表，不改 items 语义 |
 | 事务 | `Store.transaction()` store.py:58（BEGIN IMMEDIATE 嵌套） | 经验写入+旁表须同一事务（见 §4） |
+| 扩展召回 | `query_expanded()` api.py:3064（首轮原样、扩展只追加新 id 不重排，docstring 自述）+ `expand_terms()` expansion.py:16（`idf×seed_frequency`，丢单字/高 df，无 context 因子） | **SAG2 差距 A**：扩展候选不重打分；**B**：扩展词无 context/seed 权重；**C**：取数按 term 顺序整段 query，无轮询 |
+| BM25 词法层 | `bm25.py`（`tokenize/CorpusStats`，已标注 `2610.22588 §3.1–§3.3`，中文二元组+拉丁词） | 与 SAG2 的 FTS5+jieba 同构近似（注释自述“非等价实现”）；本方案直接复用，不另起 FTS 路径 |
+| 多样性重排 | `query/diversity` + `dpp_order` api.py:2741（按 violation/conflict/hop 分组后 DPP） | 与 SAG2 `rank_dpp(final[:10])`（sag2.py:1035）同构；分组口径不同，R5 借其“top10 多样化”位置而非分组规则 |
+| 名额预留 | `_assemble(hits,k,reserve_slots)` api.py:3187（hop>0 预留、`HOP_RESERVE_MAX`、同一根链优先） | 已是 SAG2 protected 的可执行版（注释自述）；R7 借其精确语义：hop0 头部 `k` 名额保护、逐词轮询 |
 
 ## 3. 目标设计
 
@@ -113,6 +121,34 @@ staged ──(distinct adoptions ≥ 2, sweep 时)──► retained ──(源�
 - 只借打分式：对 R2 的四跳各算 `V[p]`，巩固/修复预算优先投给高方差跳（有时成有时不成）而非已饱和/全错区；`dream()`（api.py:1589）与边界队列（queue.py 待打标）的处理序可引用该优先级，默认关。
 - 明确不借：任务合成、RL 准入、探针分流、外部教师（External Teacher 与自示范差仅 0.1 点的结论说明改进者在回路内即可，不需外部模型——与我们零依赖核心一致）。
 
+### 3.8 SAG2 四借鉴（R5–R8，均只动扩展召回路径，核心不调模型）
+
+源码依据：官方 bench `sag2/scripts/sag2.py`（下文行号以该文件为准；论文 §3/§4 为方法与评测叙述，实现细节以代码为准——如扩展轮数上限 `max_hops≤2`（:941-942）、种子数 `seed_k=10`（:936）、扩展词上限 20（:938）、最终 DPP 只动 top10（:1035））。
+
+**R5 扩展后重打分（对应 §2 差距 A）**
+
+- SAG2 每轮把 `protected(hop0 top5) ∪ carried(前沿) ∪ candidates(本轮)` 全池经 Jev 重打分（:987-1012）；我们不用 Jev，用现有通道融合分作重打分器，语义等价于“扩展候选与种子同池排序”。
+- 落点：`query_expanded(..., rerank_expanded: bool | None = None)` 新参；`None` → `_slot("expansion_rerank", False)`。开时：`base ∪ extra` 按 `score_items` 的融合分（breakdown.total）重排；`_assemble` 的 hop 预留仍生效。关时逐字节复现现行“首轮原样”行为（回归测试锁死）。
+- 重打分范围纪律：只对 `base ∪ extra` 已有命中重排，**不二次召回**（不放大 p95；与预注册 p95 门口径一致）。DPP 只在其后作用于 top10（与现有 `dpp_order` 位置对齐），不引入新分组。
+
+**R6 扩展词加权（对应差距 B）**
+
+- 公式（sag2.py:638-646）：`score(term) = (1+log tf)·idf·(1+context)·(0.5+0.5·seed/max)`，其中 `context` = 种子句内查询词 IDF 之和（:624-637），`seed` = 种子在上一轮的打分（我们取 `breakdown.score`）。
+- 落点：`expansion.expand_terms` 新增可选参 `seed_scores: list[float] | None` 与 `query_terms` 内部已算；`None` 时退回现行 `idf×seed_frequency`（向后兼容）。排序键 `(score 降序, term 升序)` 确定性不变；`max_df_ratio` 门控保留（SAG2 以 `frequency==0` 过滤，我们用现行 df 门，语义等价：无文档词不扩展）。
+- 明确不借：NAMES 专名正则与 jieba 分词（我们 `bm25.tokenize` 已覆盖中文二元组+拉丁词；专名短语 term 仅作可选的 `kind="name_phrase"` 标记，不进 v1）。
+
+**R7 逐词轮询 + hop0 头部保护（对应差距 C；protected 语义见 sag2.py:732-753/:985）**
+
+- 取数：多 term 扩展时按 term 顺序轮询各取下一条（`retrieve_expansion` :732-753 的 round-robin interleave），防单个热词整段吞没；`seen` 去重，累计达 `candidate_k` 停。
+- 保护：hop0 返回头部 `min(5, k)` 条标记 `breakdown["protected"]=True`；R5 重打分后仍保留其相对序、不被挤出 top-k（即 `_assemble` 现有 `hop_0[:k-r] + hop_n[:r]` 的扩展版：protected 区段 + hop 预留区段）。与现有 `_assemble` 注释（“preferred 可执行版”）衔接，不另造机制。
+- 纪律：轮询只改变取数序，不改变单 term 内部序；`expansion_limit=3` 维持默认，R7 开关与 R5 同 flag（`expansion_rerank`），避免三开关组合爆炸。
+
+**R8 Embedding-free 快速路径（定位借鉴，不设新门）**
+
+- 一键回退臂：`query(..., relevance_mode="bm25")` 已有路径为 lexical-only 对照臂；新增 env 文档说明“无 embedder 时的快速路径”，不新增代码路径（`query_hybrid_v2` 在无 embedder 时已自动回退 `query()`，api.py:2183-2186）。
+- 评测用途：以 R8 臂作 p95 对照（证明向量/扩展通道的边际成本），数字只作诊断报告，**不设门槛**（SAG2 的 MuSiQue/EnterpriseRAG 语料与口径与本仓 LoCoMo 不可比；其 Recall@10 86.62/97.43/99.00 为多跳 QA 语料数字，不得移植为门）。
+- 明确不借：Jev 本体与 FTS5 索引形态（宿主适配器另行立项；核心继续用 `bm25.py` 近似）。
+
 ## 4. 分片（顺序即依赖顺序）
 
 - **S0 固化**：本文件 + 在 `docs/SCHEMA_MEM_RESULTS.md` 追加指针（不改既有结论与门槛）。
@@ -132,6 +168,10 @@ staged ──(distinct adoptions ≥ 2, sweep 时)──► retained ──(源�
 - **R2 逐跳统计**（依赖 R1 的 per-case 明细）：`standard_bench` detail 派生四跳命中与 `V[p]`，写入 bench report 附表；不进 ranking。
 - **R3 收紧**（随 S4/S9 落地）：审计留痕 `staged_only=true`，未晋升经验证据不进普通通道（S7 过滤即实现）。
 - **R4 配额优先级**（依赖 R2）：`dream()`/边界队列处理序引用 `V[p]` 打分，slot `frontier_priority_enabled` 默认关；关时现行序不变。
+- **R5 扩展重打分**（依赖 R6/R7 的取数序稳定后 A/B）：`query_expanded(rerank_expanded=...)`，slot `expansion_rerank` 默认关；开时 `base∪extra` 同池按融合分重排、DPP 只动 top10；关时逐条复现现行追加序（回归测试）。
+- **R6 扩展词加权**（纯函数增量，可先行）：`expand_terms(seed_scores=...)` 按 §3.8 公式，`None` 退回现行排序；单测锁定公式数值与确定性序。
+- **R7 轮询取数**（依赖 R6）：`query_expanded` 内多 term 时轮询 interleave + hop0 头部 `protected` 标记，与 `expansion_rerank` 同 flag。
+- **R8 对照臂文档**（随 R5 落地）：README/`SCHEMA_MEM_RESULTS` 标注 lexical-only 对照臂口径与“不设门”声明；无代码变更。
 
 每片单独可回滚：关 flag 即回到现行行为（S7/S8 关时零差异）；旁表为新增表，关 flag 后闲置无害。
 
@@ -189,6 +229,10 @@ CREATE INDEX IF NOT EXISTS ix_exp_adopt_recall ON experience_adoptions(recall_id
 14. R2 逐跳：四跳命中与 `V[p]` 可从同一 per-case detail 复算、与端点 recall 自洽（final_hit ⊆ expand_hit ⊆ … 集合关系成立）；报告附表数字与原始 detail 一致。
 15. R3 隔离：warm-up 经验未晋升前，其 evidence 不出现在普通通道结果中（S7 过滤）；晋升后可正常检索；审计 detail 含 `staged_only=true`。
 16. R4 优先级：`frontier_priority_enabled=False` 时处理序与现行一致；开时高 `V[p]` 跳优先且确定性序可复现。
+17. R5 重打分：`expansion_rerank` 关时 `query_expanded` 结果与改前逐条一致（回归）；开时 `base∪extra` 按融合分同池排序、DPP 只动 top10、无二次召回（调用计数不变）。
+18. R6 加权公式：`expand_terms(seed_scores=...)` 数值与 §3.8 公式逐点一致（手算 fixture）；`seed_scores=None` 时排序与现行实现逐条一致；`max_df_ratio` 门控不变。
+19. R7 轮询+保护：多 term 取数按轮询 interleave 且 `seen` 去重；hop0 `protected` 条目在重打分后仍在 top-k 且相对序不变；term 热词不吞没（各 term 贡献条数差 ≤1 的构造用例）。
+20. R8 对照臂：无 embedder 时 `query_hybrid_v2` 回退 `query()`（既有契约回归）；文档声明存在且无门槛数字被引用为门。
 
 ## 8. 风险与开放问题（须在实现前拍板）
 
@@ -198,6 +242,8 @@ CREATE INDEX IF NOT EXISTS ix_exp_adopt_recall ON experience_adoptions(recall_id
 4. **槽位与基线可比性**：经验槽改动 recall@k 分子，任何带 flag 的评测数字不可与现行门禁混读；报告必须标 flag 状态。
 5. **与 P0-3 `slot_current` 的关系**：两者独立（版本链 vs 经验留存），不得捆绑发版；先经验旁表（纯增量），slot_current 另行排期。
 6. **R1/R2 的证据集合定义**：unreachable 的判定依赖 gold evidence_ids 全集；bench 未标注 evidence 的 case 一律标 `attribution_missing` 而非推断，不得把“无标注”算作“不可达”（否则会重蹈论文所批的误罚）。
+7. **R5 重打分与 p95 门口径**：重打分只重排已有命中、无二次召回，故理论上不增 p95；但须以 conv-26 persisted 复测确认（基线 p95 不变 ±噪声），超噪声即回退 flag，不改门槛。
+8. **R6 seed 分的来源**：SAG2 用 Jev 分；我们用融合 `breakdown.score`（量纲不同），权重系数 `0.5+0.5·seed/max` 为相对权重、量纲无关，数值直接移植有其合理性，但 A/B 须实测（`bm25.py` 头注已声明“非等价实现”纪律）。
 
 ## 9. 验收门
 
@@ -207,6 +253,6 @@ CREATE INDEX IF NOT EXISTS ix_exp_adopt_recall ON experience_adoptions(recall_id
 
 ## 10. 不做清单（明确排除）
 
-- 图像/页面生成视图、LoRA/任何参数训练、核心内 LLM 调用（生成器仅宿主侧）、RL/GRPO/任务合成/探针准入（Search-RSI 训练侧整套不借）；
+- 图像/页面生成视图、LoRA/任何参数训练、核心内 LLM 调用（生成器仅宿主侧）、RL/GRPO/任务合成/探针准入（Search-RSI 训练侧整套不借）、Jev 本体与 FTS5 索引形态（宿主适配器另行立项；核心继续用 `bm25.py` 近似）；
 - 用墙钟时间冒充任务钟；用 access_count 代替采用判据；
 - 因经验过期而物理删除源记录；改动既有门禁阈值或 schema flags 默认值。
