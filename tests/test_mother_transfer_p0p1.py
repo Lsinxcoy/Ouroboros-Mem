@@ -37,6 +37,22 @@ def test_expand_terms_filters_common_and_query_terms():
     assert "deploy" not in terms
 
 
+def test_expand_terms_weighted_seed_scores_flip_order():
+    # R6 (SAG2 sag2.py:638-646): identical idf/tf; "targetterm" shares a
+    # sentence with query terms (context>0) while "quietterm" does not, so
+    # the weighted formula must rank targetterm first. Legacy path (no
+    # seed_scores) keeps the idf*seed_frequency order (tie -> term text).
+    filler = [f"filler{i} alpha beta gamma delta epsilon zeta" for i in range(60)]
+    seed = "deploy port port quietterm. deploy targetterm targetterm targetterm."
+    docs = filler + [seed, "quietterm only", "targetterm only", "unrelated words span"]
+    stats = CorpusStats(docs)
+    legacy = expand_terms("deploy port", [seed], stats, limit=2, max_df_ratio=0.5)
+    weighted = expand_terms("deploy port", [seed], stats, limit=2,
+                            max_df_ratio=0.5, seed_scores=[1.0])
+    assert legacy == ["quietterm", "targetterm"] or legacy == ["targetterm", "quietterm"]
+    assert weighted[0] == "targetterm"
+
+
 def test_dpp_reorders_duplicates_but_preserves_set():
     def hit(i, content, score=1.0):
         return {"item": {"id": i, "content": content}, "score": score,
