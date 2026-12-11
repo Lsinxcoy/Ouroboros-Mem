@@ -157,6 +157,31 @@ def test_query_expanded_rerank_flag_on_reranks_but_pins_protected(mem, src_ok):
     assert contents.index("gamma beta note2") > contents.index("deploy alpha note0")
 
 
+def test_stats_cache_identical_terms_and_invalidation(mem, src_ok):
+    # Slice A (D2): fingerprint-cached CorpusStats must produce identical
+    # expansion terms, and a write must invalidate the cache.
+    _rr_fixture(mem, src_ok)
+    off = mem.query_expanded("deploy", k=6, expansion_limit=2,
+                             max_df_ratio=0.5, track=False)
+    o1 = off
+    mem._config["expansion_stats_cache"] = True
+    on1 = mem.query_expanded("deploy", k=6, expansion_limit=2,
+                             max_df_ratio=0.5, track=False)
+    on2 = mem.query_expanded("deploy", k=6, expansion_limit=2,
+                             max_df_ratio=0.5, track=False)
+    assert [h["item"]["id"] for h in off] == [h["item"]["id"] for h in on1]
+    assert [h["item"]["id"] for h in on1] == [h["item"]["id"] for h in on2]
+    # mutation invalidates: a new item carrying a fresh rare term must be
+    # reachable through expansion after the write (cache rebuilt by fingerprint).
+    mem.write("semantic", "deploy zzzrareterm bridge", src_ok)
+    mem.write("semantic", "zzzrareterm only here", src_ok)
+    asm2 = mem.query_expanded("deploy", k=8, expansion_limit=2,
+                              max_df_ratio=0.5, track=False)
+    # cache invalidated by the writes: the fresh rare term is now used for
+    # expansion (proves the fingerprint change forces a rebuild).
+    assert any(h["breakdown"].get("expansion_term") == "zzzrareterm" for h in asm2)
+
+
 def test_diversity_only_reorders(mem, src_ok):
     for i in range(4):
         mem.write("semantic", f"缓存策略 {i}", src_ok)

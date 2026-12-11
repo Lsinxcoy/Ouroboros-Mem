@@ -3061,9 +3061,32 @@ class MemoryCore:
             return {"hits": out[:k], "route_meta": meta}
         return out[:k]
 
+    def _corpus_fingerprint(self, now: float) -> tuple:
+        """指纹覆盖 CorpusStats 的完整输入集（items 非 metric/非 archived + chunks）。
+
+        `all_items(as_of=now)` 的可见集还受 valid_from/valid_to 时点约束；
+        `now` 由调用方时钟传入，同一 now 内的指纹可比。为使缓存不返回
+        时点漂移的结果，指纹混入 `now` 取整到秒——时钟跨秒即失效，安全降级。
+        """
+        conn = self._store._conn
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(length(content)),0), "
+            "COALESCE(MAX(created_at),0), COALESCE(MAX(version),0), "
+            "COALESCE(SUM(length(hash)),0) "
+            "FROM items WHERE kind != 'metric' AND tier != 'archived' "
+            "AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)",
+            (float(now), float(now))).fetchone()
+        crow = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(length(summary)),0), "
+            "COALESCE(MAX(start_ts),0), COALESCE(MAX(end_ts),0) "
+            "FROM chunks WHERE (valid_from IS NULL OR valid_from <= ?) "
+            "AND (valid_to IS NULL OR valid_to > ?)",
+            (float(now), float(now))).fetchone()
+        return (int(now), tuple(row), tuple(crow))
+
     def query_expanded(self, q: str, k: int = 8, *, expansion_limit: int = 3,
                        max_df_ratio: float = 0.05, rerank_expanded: bool | None = None,
-                       **kwargs) -> list[dict]:
+                       stats_cache: bool | None = None, **kwargs) -> list[dict]:
         """P0-2：首轮结果原样保留，只追加扩展词召回到的新 id。
 
         这是 recall-side 扩展，不重排首轮；扩展异常时 fail-open 返回首轮。
@@ -3078,6 +3101,7 @@ class MemoryCore:
         args.pop("track", None)
         args.pop("return_meta", None)
         args.pop("rerank_expanded", None)
+        args.pop("stats_cache", None)
         args["record_event"] = False
         base = self.query(q, k=max(k, 32), track=False, **args)
         if not base:
@@ -3086,10 +3110,24 @@ class MemoryCore:
         try:
             from .bm25 import CorpusStats
             now = self._clock()
-            rows = self._store.all_items(include_metric=False, exclude_archived=True,
-                                          as_of=now)
-            rows += self._store.all_chunks(as_of=now)
-            stats = CorpusStats([str(r.get("content") or "") for r in rows])
+            use_cache = (bool(stats_cache) if stats_cache is not None
+                         else bool(self._slot("expansion_stats_cache", False)))
+            stats = None
+            if use_cache:
+                fp = self._corpus_fingerprint(now)
+                cached = getattr(self, "_stats_cache", None)
+                if cached is not None and cached[0] == fp:
+                    stats = cached[1]
+            if stats is None:
+                rows = self._store.all_items(include_metric=False, exclude_archived=True,
+                                              as_of=now)
+                rows += self._store.all_chunks(as_of=now)
+                stats = CorpusStats([str(r.get("content") or "") for r in rows])
+                if use_cache:
+                    try:
+                        self._stats_cache = (fp, stats)
+                    except Exception:  # noqa: BLE001 — cache is best-effort
+                        pass
             seed_hits = base[:2]
             seeds = [str((h.get("item") or {}).get("content") or "") for h in seed_hits]
             seed_scores = [float(h.get("score") or 0.0) for h in seed_hits]
