@@ -1,8 +1,8 @@
 # MMMem 借用方案 — 任务感知经验巩固（2611.30287）
 
-- 版本：v1（2026-12-11）
+- 版本：v2（2026-12-11，吸收 Search-RSI 四启发，见 §3.7）
 - 对象：`E:/Ouroboros Mem`（`src/ouroboros_mem/`）
-- 论文锚：arXiv:2611.30287《MMMem: Self-Improving Agents with Task-Aware Multimodal Experience Consolidation》（§3.3 经验巩固/留存门、§4.3 消融、§5 Limitations）。数字均为论文自报，未独立复测；本方案只借机制，不借数字预期。
+- 论文锚：arXiv:2611.30287《MMMem: Self-Improving Agents with Task-Aware Multimodal Experience Consolidation》（§3.3 经验巩固/留存门、§4.3 消融、§5 Limitations）；arXiv:2611.27780v2《Search-RSI》（§3.2 不可达负样本、§4.1 前沿诊断 Eq.4、§4.2 同步支撑注入、§4.3 策略引导准入）。数字均为论文自报，未独立复测；本方案只借机制，不借数字预期。
 - 纪律：先固化（本文件）→ 再实现 → 再验证。新能力默认关闭、fail-open；schema 纯增量；核心零第三方依赖、不调 LLM/网络。
 
 ---
@@ -17,6 +17,10 @@
 | Warm-up 预巩固（参数冻结，经验先进 staging 可检索，§3.2） | **部分借** | 核心侧只落 staged；问题生成/作答在宿主侧（核心不调模型）。LoCoMo 消融仅约 1 点，主要收益在问题稀少的单元（LooGLE −6.62），定位为冷启动覆盖，不承诺大增益 |
 | 生成场景图/多模态视图（§3.1） | **不借** | 图像管线重、消融仅 −1.36；我们的 schema unit 已是“生成视图”层，保持源链接纪律即可 |
 | LoRA 自训练（§3.2，消融 −11.61 最大） | **不借** | 与零依赖核心冲突；论文最大增益在此，不可移植，引入预期必须扣除 |
+| Search-RSI 不可达负样本归因（§3.2） | **借（R1，见 §3.7）** | 评测失败分“证据不在库”与“排序未命中”两列，纯测量、不改排名 |
+| Search-RSI 逐跳分歧定位（§4.1 Eq.4/§4.3 Eq.7） | **借（R2，见 §3.7）** | schema 链路逐跳命中率单独记，定位塌在哪一跳 |
+| Search-RSI 同步支撑注入 stage-then-commit（§4.2） | **印证并借（R3，见 §3.7）** | 与本方案 staging 同构；借“只提交被保留候选的证据”约束防索引污染 |
+| Search-RSI 前沿配额（§4.1） | **部分借（R4，见 §3.7）** | 只借方差打分式做巩固优先级，不引入任务合成与训练准入 |
 
 ## 2. 现状映射（已核代码，非印象）
 
@@ -84,6 +88,31 @@ staged ──(distinct adoptions ≥ 2, sweep 时)──► retained ──(源�
 - 无宿主生成器时该 job 为 no-op 并回执 `{"skipped": true}`（fail-open，不报错整批）。
 - 生成器协议放 `integrations/`（宿主侧，如现有 schema extractor 模式），核心不 import、不调模型。
 
+### 3.7 Search-RSI 四启发（R1–R4，均纯测量/调度增量，不改排名与阈值）
+
+**R1 不可达负样本归因（§3.2：`Ψ(x)⊆𝒦` 才可达；静态生长 Cons 0.98→0.85、不可达负样本占 41%）**
+
+- 语义区分（防误判）：*unreachable*=证据在结构上不在库（未写入/被排除/已 purge），*miss*=在库但未进 top-k/slot。两者必须分列报告，禁止用一个 recall 数字合并叙事。
+- 落点：`task_traces` 已有 schema.py:102（`retrieved_ids/outcome/failure_component`）。离线归因作业 `bench/classify_failures`（新，宿主/脚本侧）：对每个失败 case，用 gold evidence_ids 查库——缺失 ⇒ `unreachable`，在库未命中 ⇒ `ranking_miss`，命中但未归因 ⇒ `attribution_missing`；结果写 `mechanism_effects(name="bench.failure_class", ...)` 并输出三列计数。
+- 纪律：纯测量，不进 `query()` 热路径、不改排序；归因作业失败 fail-open（记 exception，不阻断 bench）。
+
+**R2 逐跳分歧定位（§4.1 Eq.4 `Q=V[mastery]+mean V[hop]`；§4.3 Eq.7 逐跳分歧准入）**
+
+- 落点：bench 逐 case 记录 schema 链路四跳命中并集（remainder 已有分量，见 `profile_joint`／`SCHEMA_MEM_RESULTS` 延迟分解）：`extract_hit`（unit 存在）、`link_hit`（link 存在）、`expand_hit`（扩展命中 gold）、`final_hit`（top-k 命中）。每跳命中率与方差 `V[p]=p(1-p)` 一并输出。
+- 用途：定位“哪一跳塌了”而非只看端点 recall；高方差跳优先进入 R4 优先级队列。
+- 纪律：仅 bench 侧统计（`standard_bench` per-case detail 派生），不写回 ranking、不新增线上调用。
+
+**R3 Stage-then-commit 印证与收紧（§4.2：候选在隔离副本判断、保留才 commit、其余回滚；注释“只提交被保留候选的支撑”）**
+
+- 与本方案 §3.2 staging 同构（两篇独立论文收敛 ⇒ staging 已是可信原语）；借其强约束：**warm-up/候选经验的证据不得直接扩大普通索引**，只能在经验通道内使用；只有经验晋升 retained 后，其 evidence 才以既有 `derived_from` 正常参与普通检索。
+- 落点：S4/S9 实现时在 `write_experience` 审计 detail 记 `{"staged_only": true}`；S7 隔离过滤即回滚语义的检索侧实现（未晋升经验的证据不进普通通道）。
+- 明确不借：DS 式隔离索引副本与任务同步注入（无任务合成管线，且会破坏 dev/heldout 边界纪律）。
+
+**R4 前沿配额（部分借；§4.1：`b_t(c)∝Q_t(c)`，`Q` 由 mastery 方差与逐跳方差相加；掌握在 [τℓ,τu] 且未下降的单元优先）**
+
+- 只借打分式：对 R2 的四跳各算 `V[p]`，巩固/修复预算优先投给高方差跳（有时成有时不成）而非已饱和/全错区；`dream()`（api.py:1589）与边界队列（queue.py 待打标）的处理序可引用该优先级，默认关。
+- 明确不借：任务合成、RL 准入、探针分流、外部教师（External Teacher 与自示范差仅 0.1 点的结论说明改进者在回路内即可，不需外部模型——与我们零依赖核心一致）。
+
 ## 4. 分片（顺序即依赖顺序）
 
 - **S0 固化**：本文件 + 在 `docs/SCHEMA_MEM_RESULTS.md` 追加指针（不改既有结论与门槛）。
@@ -99,6 +128,10 @@ staged ──(distinct adoptions ≥ 2, sweep 时)──► retained ──(源�
 - **S10 宿主接线审计**：核 `integrations/hermes_memory_provider` 是否调用 `attribute_recall/record_utility`；未接 ⇒ 在方案验收中明确标注“晋升路径在生产仅靠显式归因，默认不晋升”，不虚报已闭环。
 - **S11 效果账本**：`record_effect("experience.promote"/"experience.expire", ...)` + `experience_stats()`（staged/retained/expired 计数、槽位命中、采用分布），供后续 A/B。
 - **S12 文档**：`docs/SCHEMA_MEM_RESULTS.md` 追记实现与开关；README 补 slot 说明。
+- **R1 失败归因作业**（独立于经验主线，可先交付）：`bench/classify_failures.py` 按 §3.7-R1 输出 `unreachable / ranking_miss / attribution_missing` 三列计数并写 `mechanism_effects`；纯离线、fail-open。
+- **R2 逐跳统计**（依赖 R1 的 per-case 明细）：`standard_bench` detail 派生四跳命中与 `V[p]`，写入 bench report 附表；不进 ranking。
+- **R3 收紧**（随 S4/S9 落地）：审计留痕 `staged_only=true`，未晋升经验证据不进普通通道（S7 过滤即实现）。
+- **R4 配额优先级**（依赖 R2）：`dream()`/边界队列处理序引用 `V[p]` 打分，slot `frontier_priority_enabled` 默认关；关时现行序不变。
 
 每片单独可回滚：关 flag 即回到现行行为（S7/S8 关时零差异）；旁表为新增表，关 flag 后闲置无害。
 
@@ -152,6 +185,10 @@ CREATE INDEX IF NOT EXISTS ix_exp_adopt_recall ON experience_adoptions(recall_id
 10. Warm-up：`experience_warmup` job 在无生成器时 no-op 回执；有 payload 时全落 staged 且 adoptions=0（绝不直 retained）。
 11. 老库升级：旧 DB 打开自动建表，旧查询结果不变；flag 全关时全量测试集通过（416 passed 基线不降）。
 12. SELF 保护：identity 条目永不被 sweep 晋升/过期/归档写入经验路径。
+13. R1 归因：gold evidence 缺失 ⇒ `unreachable`、在库未命中 ⇒ `ranking_miss`、命中未归因 ⇒ `attribution_missing` 三者互斥可复现；归因作业异常 fail-open 且结果写入 `mechanism_effects` 可查。
+14. R2 逐跳：四跳命中与 `V[p]` 可从同一 per-case detail 复算、与端点 recall 自洽（final_hit ⊆ expand_hit ⊆ … 集合关系成立）；报告附表数字与原始 detail 一致。
+15. R3 隔离：warm-up 经验未晋升前，其 evidence 不出现在普通通道结果中（S7 过滤）；晋升后可正常检索；审计 detail 含 `staged_only=true`。
+16. R4 优先级：`frontier_priority_enabled=False` 时处理序与现行一致；开时高 `V[p]` 跳优先且确定性序可复现。
 
 ## 8. 风险与开放问题（须在实现前拍板）
 
@@ -160,6 +197,7 @@ CREATE INDEX IF NOT EXISTS ix_exp_adopt_recall ON experience_adoptions(recall_id
 3. **任务钟的 scope 粒度**：默认按 scope 计 recall 数；跨 scope 经验共用任务钟会失真——写入时冻结 scope、后续只跟本 scope 的钟走（与 §3.5 一致，须在 S6 测试覆盖）。
 4. **槽位与基线可比性**：经验槽改动 recall@k 分子，任何带 flag 的评测数字不可与现行门禁混读；报告必须标 flag 状态。
 5. **与 P0-3 `slot_current` 的关系**：两者独立（版本链 vs 经验留存），不得捆绑发版；先经验旁表（纯增量），slot_current 另行排期。
+6. **R1/R2 的证据集合定义**：unreachable 的判定依赖 gold evidence_ids 全集；bench 未标注 evidence 的 case 一律标 `attribution_missing` 而非推断，不得把“无标注”算作“不可达”（否则会重蹈论文所批的误罚）。
 
 ## 9. 验收门
 
@@ -169,6 +207,6 @@ CREATE INDEX IF NOT EXISTS ix_exp_adopt_recall ON experience_adoptions(recall_id
 
 ## 10. 不做清单（明确排除）
 
-- 图像/页面生成视图、LoRA/任何参数训练、核心内 LLM 调用（生成器仅宿主侧）；
+- 图像/页面生成视图、LoRA/任何参数训练、核心内 LLM 调用（生成器仅宿主侧）、RL/GRPO/任务合成/探针准入（Search-RSI 训练侧整套不借）；
 - 用墙钟时间冒充任务钟；用 access_count 代替采用判据；
 - 因经验过期而物理删除源记录；改动既有门禁阈值或 schema flags 默认值。
