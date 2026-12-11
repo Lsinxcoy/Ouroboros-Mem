@@ -405,6 +405,54 @@ extractor models; its latency gate passes repeatedly but narrowly. Flags
 stay off; a production switch would first need extraction-failure
 handling and a latency margin that survives machine noise.
 
+## Latency decomposition — conv-26 persisted corpus
+
+Per-query joint measurement on the persisted conv-26 corpus (199 cases,
+`all-minilm` 384d over a warm persistent connection), 2026-12-11. Each
+query records total time and the time spent inside `embedder.embed`.
+
+| arm | p50 ms | p95 ms | mean ms |
+|---|---:|---:|---:|
+| lexical baseline (`query`) | 33.27 | 39.98 | 33.91 |
+| schema hybrid total | 58.43 | 96.84 | 62.90 |
+| embedding call inside total | 21.71 | 67.62 | 30.11 |
+| remainder (total − embed) | 33.37 | 45.26 | 32.78 |
+
+Slowest queries are embed-dominated: 272.06 ms total with 252.98 ms in
+embed and 19.08 ms remainder; 142.16 / 122.24 / 19.92; 122.77 / 104.33 /
+18.45. Regime split: `embed ≤ 40 ms` (172 queries) p95 69.81 ms;
+`embed > 40 ms` (27 queries) p95 142.16 ms.
+
+Reading: the schema channel and fusion add ~5 ms at p95 over the lexical
+baseline (45.26 vs 39.98); the ratio is driven by the external embedding
+call's tail, not by schema-channel code. There is no schema-code
+optimization left that moves the gate materially — the lever is the
+embedding endpoint/host (model placement, CPU contention), not another
+scan tweak. A `p95 ≤ 1.5×` target is not reachable by code changes on
+this host.
+
+## Pre-registered stability protocol — rounds 3–5
+
+Registered **before** the runs, on 2026-12-11, and not changed after
+seeing results.
+
+- Question: is the p95 ratio stable under the **same** extractor after
+  extraction-failure repair and per-sample checkpointing? (Rounds 1–2
+  used the older harness; they are context, not part of the decision.)
+- Runs: three additional full LoCoMo gates, extractor
+  `muse-ember-1.1-free`, concurrency 6, timeout 180 s, retries 2, same
+  corpus/linker/embedder as rounds 1–2. Each run must record
+  `extractor_model`, `extractor_stats`, `extractor_error`.
+- Decision rule:
+  1. all three runs `eligible=true`;
+  2. `delta recall@5` 95% CI lower bound > 0 in each run;
+  3. median p95 ratio across the three runs ≤ **1.8** and maximum ≤ **2.0**;
+  4. failed-call rate `(errors + parse_failures) / calls` ≤ **1%** in each
+     run; a run above 1% is reported as `degraded` and cannot count toward
+     the three.
+- If the rule fails: no production switch; the next step is embedding
+  endpoint/host work, not a threshold change or a smaller schema scan cap.
+
 ## Commands
 
 ```bash

@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
 from ouroboros_mem import MemoryCore
 from ouroboros_mem.intelligence.fakes import FakeEmbedder
+import ouroboros_mem.intelligence.standard_bench as standard_bench
 from ouroboros_mem.intelligence.standard_bench import (
     load_locomo,
     load_longmemeval,
@@ -117,3 +119,52 @@ def test_unknown_dataset_raises(tmp_path):
     path = _write(tmp_path, _locomo_obj(["D1:1"]))
     with pytest.raises(ValueError, match="unknown dataset"):
         run_standard("unknown", path, FakeEmbedder(dim=8), limit=1)
+
+
+def test_run_standard_checkpoint_resume_skips_completed(tmp_path, monkeypatch):
+    path = _write(tmp_path, _locomo_obj(["D1:1"]))
+    ckpt = str(tmp_path / "ckpt")
+    first = run_standard("locomo", path, FakeEmbedder(dim=8), limit=1, k=2,
+                         n_boot=50, checkpoint_dir=ckpt)
+    assert os.path.exists(os.path.join(ckpt, "sample-0.json"))
+    assert os.path.exists(os.path.join(ckpt, "manifest.json"))
+
+    calls = {"n": 0}
+
+    def boom(*args, **kwargs):
+        calls["n"] += 1
+        raise AssertionError("completed samples must not be re-run")
+
+    monkeypatch.setattr(standard_bench, "run_sample", boom)
+    second = run_standard("locomo", path, FakeEmbedder(dim=8), limit=1, k=2,
+                          n_boot=50, checkpoint_dir=ckpt)
+    assert calls["n"] == 0
+    assert second["n_samples"] == 1
+    assert (second["baseline"]["metrics"]["recall_at_5"]
+            == first["baseline"]["metrics"]["recall_at_5"])
+
+
+def test_run_standard_checkpoint_manifest_mismatch_raises(tmp_path):
+    path = _write(tmp_path, _locomo_obj(["D1:1"]))
+    ckpt = str(tmp_path / "ckpt")
+    run_standard("locomo", path, FakeEmbedder(dim=8), limit=1, k=2,
+                 n_boot=50, checkpoint_dir=ckpt)
+    with pytest.raises(ValueError, match="manifest mismatch"):
+        run_standard("locomo", path, FakeEmbedder(dim=8), limit=1, k=3,
+                     n_boot=50, checkpoint_dir=ckpt)
+
+
+def test_run_standard_checkpoint_recomputes_corrupt_entry(tmp_path):
+    path = _write(tmp_path, _locomo_obj(["D1:1"]))
+    ckpt = str(tmp_path / "ckpt")
+    run_standard("locomo", path, FakeEmbedder(dim=8), limit=1, k=2,
+                 n_boot=50, checkpoint_dir=ckpt)
+    sample_file = os.path.join(ckpt, "sample-0.json")
+    with open(sample_file, "w", encoding="utf-8") as fh:
+        fh.write("{not valid json")
+    rebuilt = run_standard("locomo", path, FakeEmbedder(dim=8), limit=1, k=2,
+                           n_boot=50, checkpoint_dir=ckpt)
+    with open(sample_file, encoding="utf-8") as fh:
+        cached = json.load(fh)
+    assert cached["sample_id"] == "s1"
+    assert rebuilt["n_samples"] == 1

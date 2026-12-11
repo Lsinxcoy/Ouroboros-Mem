@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Mapping, Sequence
@@ -36,6 +37,41 @@ def _strip_fence(text: str) -> str:
     return value.strip()
 
 
+def _count(adapter, key: str, n: int = 1) -> None:
+    """Increment a host-adapter counter; no-op for adapters without stats."""
+    stats = getattr(adapter, "_stats", None)
+    if stats is None:
+        return
+    lock = getattr(adapter, "_stats_lock", None)
+    if lock is None:
+        stats[key] = stats.get(key, 0) + n
+    else:
+        with lock:
+            stats[key] = stats.get(key, 0) + n
+
+
+def _chat_json(adapter, messages: list[dict]):
+    """Chat then parse; a malformed reply gets one repair turn per retry budget."""
+    repair_attempts = 0
+    while True:
+        _count(adapter, "calls")
+        raw = adapter._chat(messages)
+        try:
+            return json.loads(_strip_fence(raw))
+        except json.JSONDecodeError as exc:
+            if repair_attempts >= adapter.max_retries:
+                _count(adapter, "parse_failures")
+                raise SchemaAdapterError(f"malformed JSON: {exc.msg}") from None
+            repair_attempts += 1
+            _count(adapter, "json_retries")
+            messages = list(messages) + [
+                {"role": "assistant", "content": raw},
+                {"role": "user", "content": (
+                    "Your previous reply was not valid JSON. Reply with ONLY "
+                    "the required JSON object; no prose and no code fences.")},
+            ]
+
+
 class OpenAISchemaExtractor:
     """Chat-completions proposition extractor; no third-party dependency."""
 
@@ -58,6 +94,14 @@ class OpenAISchemaExtractor:
         self.concurrency = max(1, int(concurrency))
         self._endpoint = base if base.endswith("/chat/completions") else base + "/chat/completions"
         self.last_error = ""
+        self._stats_lock = threading.Lock()
+        self._stats = {"calls": 0, "json_retries": 0, "parse_failures": 0,
+                       "errors": 0, "turns": 0, "batches": 0, "units": 0}
+
+    def stats(self) -> dict:
+        """Snapshot of host-call and extraction counters (thread-safe)."""
+        with self._stats_lock:
+            return dict(self._stats)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "OpenAISchemaExtractor":
@@ -174,15 +218,17 @@ class OpenAISchemaExtractor:
             ]
             batch_out: dict[int, list[MemoryCandidate]] = {}
             try:
-                raw = self._chat(messages)
-                obj = json.loads(_strip_fence(raw))
+                obj = _chat_json(self, messages)
                 groups = (obj.get("turns") if isinstance(obj, dict) else obj)
             except Exception as exc:  # noqa: BLE001
+                _count(self, "errors")
                 self.last_error = f"{type(exc).__name__}: {exc}"
                 return batch_out
             if not isinstance(groups, list):
                 self.last_error = "turns-not-list"
                 return batch_out
+            _count(self, "batches")
+            _count(self, "turns", len(batch))
             for group in groups:
                 if not isinstance(group, dict):
                     continue
@@ -191,8 +237,10 @@ class OpenAISchemaExtractor:
                 except (TypeError, ValueError):
                     continue
                 if start <= idx < start + len(batch):
-                    batch_out[idx] = self._candidates_from_rows(
-                        group.get("propositions") or [])
+                    rows = group.get("propositions") or []
+                    batch_out[idx] = self._candidates_from_rows(rows)
+            for candidates in batch_out.values():
+                _count(self, "units", len(candidates))
             return batch_out
 
         out: dict[int, list[MemoryCandidate]] = {}
@@ -225,13 +273,16 @@ class OpenAISchemaExtractor:
                                                 f"user: {turn.user_text}\n"
                                                 f"assistant: {turn.assistant_text}"}]
         try:
-            raw = self._chat(messages)
-            obj = json.loads(_strip_fence(raw))
+            obj = _chat_json(self, messages)
             rows = (obj.get("propositions") if isinstance(obj, dict) else obj)
         except Exception as exc:  # noqa: BLE001 — malformed host output is a skip
+            _count(self, "errors")
             self.last_error = f"{type(exc).__name__}: {exc}"
             return []
-        return self._candidates_from_rows(rows)
+        out = self._candidates_from_rows(rows)
+        _count(self, "turns")
+        _count(self, "units", len(out))
+        return out
 
 
 
@@ -255,6 +306,14 @@ class OpenAISchemaLinker:
         self.prompt_version = str(prompt_version or "link-v1")
         self._endpoint = base if base.endswith("/chat/completions") else base + "/chat/completions"
         self.last_error = ""
+        self._stats_lock = threading.Lock()
+        self._stats = {"calls": 0, "json_retries": 0, "parse_failures": 0,
+                       "errors": 0, "links": 0}
+
+    def stats(self) -> dict:
+        """Snapshot of host-call and link counters (thread-safe)."""
+        with self._stats_lock:
+            return dict(self._stats)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "OpenAISchemaLinker":
@@ -323,10 +382,10 @@ class OpenAISchemaLinker:
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ]
         try:
-            raw = self._chat(messages)
-            obj = json.loads(_strip_fence(raw))
+            obj = _chat_json(self, messages)
             rows = (obj.get("links") if isinstance(obj, dict) else obj)
         except Exception as exc:  # noqa: BLE001
+            _count(self, "errors")
             self.last_error = f"{type(exc).__name__}: {exc}"
             return []
         if not isinstance(rows, list):
@@ -344,4 +403,5 @@ class OpenAISchemaLinker:
                 relation=str(row.get("relation") or "schema_link"),
                 confidence=float(row.get("confidence", 0.0) or 0.0),
                 reason=str(row.get("reason") or "")))
+        _count(self, "links", len(out))
         return out

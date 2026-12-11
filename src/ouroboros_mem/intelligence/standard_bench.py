@@ -342,6 +342,8 @@ def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
             raise RuntimeError(f"baseline index failed: {baseline_index['error']}")
 
         schema_map: dict[str, str] = {}
+        stats_fn = getattr(schema_extractor, "stats", None)
+        stats_before = stats_fn() if callable(stats_fn) else None
         if hasattr(schema_extractor, "extract_many"):
             batch_turns = [IngestTurn(
                 f"[{t['id']}] {t['text']}", "", float(t.get("ts") or 0.0))
@@ -384,7 +386,12 @@ def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
         experiment = run(schema_core, cases, split=split, k=k, use_hybrid_v2=True,
                          use_schema=True, evidence_map=evidence_map)
         gate = compare(baseline, experiment, n_boot=n_boot, seed=0)
-        return {
+        extractor_stats = None
+        stats_after = stats_fn() if callable(stats_fn) else None
+        if stats_before is not None and stats_after is not None:
+            extractor_stats = {key: stats_after.get(key, 0) - stats_before.get(key, 0)
+                               for key in stats_after}
+        result = {
             "sample_id": sample.sample_id, "n_turns": len(sample.turns),
             "n_cases": len(cases), "indexed": int(schema_index.get("indexed") or 0),
             "schema_variant": schema_variant,
@@ -393,6 +400,9 @@ def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
             "baseline_indexed": int(baseline_index.get("indexed") or 0),
             "baseline": baseline, "experiment": experiment, "gate": gate,
         }
+        if extractor_stats is not None:
+            result["extractor_stats"] = extractor_stats
+        return result
     finally:
         baseline_core.close()
         schema_core.close()
@@ -442,11 +452,36 @@ def run_sample(sample: Sample, embedder, *, db_path: str, k: int = 5,
         core.close()
 
 
+def _atomic_write_json(path: str, payload: dict) -> None:
+    """Write JSON atomically so a killed run never leaves a torn checkpoint."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(payload, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _checkpoint_manifest(dataset: str, path: str, embedder, *, limit: int | None,
+                         k: int, split: str, n_boot: int, schema_variant: str,
+                         schema_extractor) -> dict:
+    try:
+        stat = os.stat(path)
+        size, mtime = stat.st_size, int(stat.st_mtime)
+    except OSError:
+        size = mtime = None
+    return {
+        "dataset": dataset, "path_size": size, "path_mtime": mtime,
+        "model_id": embedder.spec.model_id, "dim": int(embedder.spec.dim),
+        "limit": limit, "k": int(k), "split": split, "n_boot": int(n_boot),
+        "schema_variant": schema_variant,
+        "extractor_model": str(getattr(schema_extractor, "model_id", "") or ""),
+    }
+
+
 def run_standard(dataset: str, path: str, embedder, *, limit: int | None = None,
                  k: int = 5, split: str = "heldout",
                  n_boot: int = 1000, warmup: bool = True,
                  schema_variant: str = "none", schema_extractor=None,
-                 schema_linker=None) -> dict:
+                 schema_linker=None, checkpoint_dir: str | None = None) -> dict:
     samples = load_dataset(dataset, path)
     if limit is not None:
         samples = samples[:max(0, int(limit))]
@@ -456,9 +491,43 @@ def run_standard(dataset: str, path: str, embedder, *, limit: int | None = None,
         # Load the model / establish the HTTP path before measuring. The warmup
         # vector is discarded and is never written to a benchmark DB.
         embedder.embed(["ouroboros-benchmark-warmup"])
+    checkpoint_root = None
+    if checkpoint_dir:
+        checkpoint_root = str(checkpoint_dir)
+        os.makedirs(checkpoint_root, exist_ok=True)
+        manifest_path = os.path.join(checkpoint_root, "manifest.json")
+        manifest = _checkpoint_manifest(
+            dataset, path, embedder, limit=limit, k=k, split=split,
+            n_boot=n_boot, schema_variant=schema_variant,
+            schema_extractor=schema_extractor)
+        if os.path.exists(manifest_path):
+            try:
+                existing = json.load(open(manifest_path, encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                existing = None
+            if existing != manifest:
+                raise ValueError(
+                    f"checkpoint manifest mismatch in {checkpoint_root}; "
+                    "use a fresh checkpoint_dir for a different run")
+        else:
+            _atomic_write_json(manifest_path, manifest)
     results = []
     with tempfile.TemporaryDirectory(prefix="ouroboros-bench-") as tmp:
         for index, sample in enumerate(samples):
+            ckpt_path = (os.path.join(checkpoint_root, f"sample-{index}.json")
+                         if checkpoint_root else None)
+            if ckpt_path and os.path.exists(ckpt_path):
+                try:
+                    cached = json.load(open(ckpt_path, encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    cached = None
+                if isinstance(cached, dict) and cached.get("sample_id") == sample.sample_id:
+                    results.append(cached)
+                    print(f"[bench] sample {index + 1}/{len(samples)} "
+                          f"resumed {sample.sample_id}", flush=True)
+                    continue
+            print(f"[bench] sample {index + 1}/{len(samples)} "
+                  f"start {sample.sample_id}", flush=True)
             result = run_sample(
                 sample, embedder,
                 db_path=os.path.join(tmp, f"sample-{index}.db"),
@@ -466,11 +535,15 @@ def run_standard(dataset: str, path: str, embedder, *, limit: int | None = None,
                 schema_variant=schema_variant,
                 schema_extractor=schema_extractor,
                 schema_linker=schema_linker)
+            if ckpt_path:
+                _atomic_write_json(ckpt_path, result)
             results.append(result)
+            print(f"[bench] sample {index + 1}/{len(samples)} "
+                  f"done {sample.sample_id}", flush=True)
     baseline = aggregate([r["baseline"] for r in results])
     experiment = aggregate([r["experiment"] for r in results])
     gate = compare(baseline, experiment, n_boot=n_boot, seed=0)
-    return {
+    payload = {
         "dataset": dataset,
         "model_id": embedder.spec.model_id,
         "dim": int(embedder.spec.dim),
@@ -483,6 +556,15 @@ def run_standard(dataset: str, path: str, embedder, *, limit: int | None = None,
         "gate": gate,
         "per_sample": results,
     }
+    if schema_extractor is not None:
+        payload["extractor_model"] = str(
+            getattr(schema_extractor, "model_id", "") or "")
+        stats_fn = getattr(schema_extractor, "stats", None)
+        if callable(stats_fn):
+            payload["extractor_stats"] = stats_fn()
+        payload["extractor_error"] = str(
+            getattr(schema_extractor, "last_error", "") or "")
+    return payload
 
 
 def render_report(result: dict) -> str:
@@ -514,6 +596,21 @@ def render_report(result: dict) -> str:
         f"- eligible: `{gate.get('eligible')}`",
         f"- reasons: `{gate.get('reasons')}`",
         "",
+    ]
+    stats = result.get("extractor_stats")
+    if stats:
+        lines += [
+            "## Extractor",
+            "",
+            f"- model: `{result.get('extractor_model', '')}`",
+            f"- calls: `{stats.get('calls')}`; json retries: `{stats.get('json_retries')}`",
+            f"- parse failures: `{stats.get('parse_failures')}`; errors: `{stats.get('errors')}`",
+            f"- units: `{stats.get('units')}`; turns: `{stats.get('turns')}`"
+            f"; batches: `{stats.get('batches')}`",
+            f"- last error: `{result.get('extractor_error', '')}`",
+            "",
+        ]
+    lines += [
         "## Per-sample",
         "",
         "| sample | baseline recall@5 | hybrid recall@5 | eligible |",
