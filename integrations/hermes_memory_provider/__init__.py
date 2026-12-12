@@ -61,6 +61,43 @@ def _cfg(config: dict, key: str, env_key: str, default=None):
 class OuroborosMemoryProvider:
     """Hermes MemoryProvider implementation for Ouroboros Mem."""
 
+    @staticmethod
+    def _is_junk_turn(text: str) -> bool:
+        """S1 三过滤①：空/纯标点/过短 → 垃圾回合（不入库）。"""
+        t = str(text or "").strip()
+        if not t:
+            return True
+        # 去标点空白后无字母数字 → 纯符号回合
+        if not any(ch.isalnum() for ch in t):
+            return True
+        return len(t) < 2
+
+    @staticmethod
+    def _is_short_receipt(text: str) -> bool:
+        """S1 三过滤③：短回执形态（工具回执/状态行）且无完整自然句。
+
+        以 `[`/`{`/`EXIT=`/`ok ` 等开头且长度短、无 ≥1 句完整自然句时判回执。
+        这是经典形态过滤（Mnemosyne：经典护栏挡不住语义危害，语义层靠效用闭环）。
+        """
+        t = str(text or "").strip()
+        if not t:
+            return False
+        stripped = t.lstrip()
+        head = stripped[:6].lower()
+        receipt_head = (stripped.startswith(("[", "{"))
+                        or head.startswith("exit=")
+                        or head.startswith("ok ")
+                        or head.startswith("ok:"))
+        if not receipt_head:
+            return False
+        if len(t) > 120:
+            return False
+        # 完整自然句：以句末标点结尾且中间有 ≥1 个停用词级功能词
+        funcs = (" the ", " and ", " was ", " is ", " were ", " to ", " on ")
+        low = " " + t.lower() + " "
+        has_sentence = any(f in low for f in funcs) and t[-1:] in ".!?"
+        return not has_sentence
+
     @property
     def name(self) -> str:
         return "ouroboros-mem"
@@ -442,6 +479,9 @@ class OuroborosMemoryProvider:
         for role, text in (("user", user_content), ("assistant", assistant_content)):
             text = str(text or "").strip()
             if not text:
+                continue
+            # S1 三过滤：垃圾回合/短回执不入库，只记 skipped 指标（默认开，纯本地）。
+            if self._is_junk_turn(text) or self._is_short_receipt(text):
                 continue
             roles.append(role)
             chars += len(text)

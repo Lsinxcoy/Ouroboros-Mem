@@ -544,6 +544,66 @@ class MemoryCore:
             tier = "long" if imp >= 0.7 else "short"
             status = "accepted"
 
+        # S1 写入准入（强化方案第 1 项；EVAF 2606.26806 双因子门）。
+        # 槽位默认关 → 旧行为逐字不变。开时：surprise×valence < τ_w(0.5)
+        # → tier="archived"（复用既有“不进默认检索集”语义：query/query_hybrid_v2
+        # 均 exclude_archived；可 restore 恢复）+ audit write_shadow 证据保全。
+        # 这是准入层（ACID 之前，Mnemosyne 2607.00269）；fail-closed 到隔离区。
+        admission = None
+        if bool(self._slot("write_admission_enabled", False)):
+            from .admission import (admission_score, bigram_jaccard,
+                                    median_warmup_threshold)
+            session_key = str(source.get("session") or scope_val or "default")
+            def _peer_session(it):
+                # session 真相源：provenance.session（write 时落），structured.session 为辅，
+                # 皆无则退 scope。structured 单独不可靠（direct write 不写 structured）。
+                prov = it.get("provenance") or {}
+                if isinstance(prov, dict) and prov.get("session"):
+                    return str(prov["session"])
+                st_it = it.get("structured") or {}
+                if isinstance(st_it, dict) and st_it.get("session"):
+                    return str(st_it["session"])
+                return str(it.get("scope") or "default")
+
+            peers = [it for it in self._store.all_items(exclude_archived=True)
+                     if _peer_session(it) == session_key
+                     and it.get("kind") == kind][-10:]
+            if peers and len(peers) >= 5:
+                # 热身纪律（EVAF per-user median warmup）：同 session 历史 <5 条
+                # 不标定、直接放行（τ 未标定不拦，冷启动豁免）；≥5 才用中位数 τ_s。
+                # asymp：valence 中性 0.5 时 g 上界 ≈0.36 < τ_w(0.5)——中性 valence
+                # 条目必然过不了 EVAF 原门（原文 v=0.5 是 EVAF 的行为相关事件先验，
+                # 不是本仓代理的默认值）。本仓工程代理：无 last_user 时 valence 取中性
+                # 0.5 ⇒ σ(0)=0.5 只压低上限不直接判死_surprise 高仍可 >0.35；
+                # 准入阈值用 slot `write_admission_threshold`（默认 0.30，
+                # EVAF τ_w=0.5 为原文参数，本仓阈值为工程标定，须影子数据后回调）。
+                surprise = 1.0 - max(bigram_jaccard(content, str(p.get("content") or ""))
+                                     for p in peers)
+                last_user = next((str(p.get("content") or "") for p in reversed(peers)
+                                  if str((p.get("structured") or {}).get("role") or "") == "user"),
+                                 None)
+                valence = (bigram_jaccard(content, last_user)
+                           if last_user else 0.5)
+                hist = [float((p.get("structured") or {}).get("_surprise", 0.5))
+                        for p in peers]
+                tau_s = median_warmup_threshold(hist)
+                g = admission_score(surprise, valence, tau_s=tau_s)
+                admission = {"score": round(g, 6), "surprise": round(float(surprise), 6),
+                             "valence": round(float(valence), 6), "tau_s": round(float(tau_s), 6)}
+                if g < float(self._slot("write_admission_threshold", 0.30)):
+                    admission["reason"] = "admission_below_threshold"
+                    st["_surprise"] = float(surprise)
+                    tier = "archived"
+                    status = "shadow"
+                    self._store.log(now, "write_shadow", None,
+                                    {"score": admission["score"],
+                                     "surprise": admission["surprise"],
+                                     "valence": admission["valence"],
+                                     "reason": admission["reason"],
+                                     "kind": kind, "session": session_key})
+            else:
+                admission = {"score": None, "cold_start": True}
+
         # 6 位 hex = 24 bit；批量写入 10k 条时碰撞概率约 3%（生日问题），
         # 实测在 10k 规模上真的撞了 `UNIQUE constraint failed: items.id`。
         # 提到 8 位（32 bit）后同规模碰撞概率降到 0.01% 以下。
@@ -619,6 +679,8 @@ class MemoryCore:
                 "importance": imp, "split": split,
                 "skill_kind": st.get("skill_kind"),
                 "gate_status": (gate["status"] if source_channel is not None else None),
+                "admission": (admission or {}).get("reason", "pass" if admission else None),
+                "admission_score": (admission or {}).get("score"),
                 "protected": protected,
                 "authority": authority, "tainted": tainted,
                 "superseded": supersede_ids, "slot": slot_val,
