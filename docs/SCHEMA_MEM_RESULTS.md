@@ -515,6 +515,17 @@ in the six gate rounds is therefore runtime interference at the endpoint
 E3 runs under the pin; if interference persists at the same rate the
 verdict is unchanged and flags stay off.
 
+E3 outcome (three fresh rounds under the pin, `muse-ember-1.1-free`
+extractor, 1982 labeled pairs each, failed rate 0.000 in all rounds):
+round1 p95_ratio 2.2053 (delta 0.1560, CI [0.1348, 0.1758]); round2
+2.0838 (delta 0.1528, CI [0.1310, 0.1727]); round3 2.4419 (delta
+0.1559, CI [0.1340, 0.1763]). **Median 2.2053 > 1.8, max 2.4419 > 2.0 —
+rule NOT met.** Recall side is stable (delta ≈ 0.155, CI lower bounds
+0.131–0.135); the latency side did not improve under the pin, so the
+interference is not cold reload. Flags stay off; no production switch.
+Next step is host/gate-runtime diagnosis (concurrent load on the shared
+endpoint during extraction), not threshold changes.
+
 ## Commands
 
 ```bash
