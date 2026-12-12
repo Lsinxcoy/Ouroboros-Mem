@@ -2270,7 +2270,8 @@ class MemoryCore:
         from .intelligence.vector_index import SqliteBruteForceIndex
         spec = self._embedder.spec
         self._vector_index = SqliteBruteForceIndex(
-            self._store, dim=int(spec.dim), model_id=str(spec.model_id))
+            self._store, dim=int(spec.dim), model_id=str(spec.model_id),
+            nprobe=int(self._slot("ivf_nprobe", 0) or 0))
         return self._vector_index
 
     def index_items(self, item_ids: list[str] | None = None, *,
