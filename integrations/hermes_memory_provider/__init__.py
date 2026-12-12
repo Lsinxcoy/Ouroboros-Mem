@@ -364,11 +364,11 @@ class OuroborosMemoryProvider:
                 hits = list(result.hits or [])
                 recall_id = (result.meta or {}).get("recall_id")
             if recall_id:
-                core.attribute_recall(
-                    recall_id,
-                    [h.get("item", {}).get("id") for h in hits
-                     if isinstance(h, dict) and h.get("item")],
-                )
+                _delivered = [h.get("item", {}).get("id") for h in hits
+                              if isinstance(h, dict) and h.get("item")]
+                core.attribute_recall(recall_id, _delivered)
+                # W4 (spec §11): 暂存本轮投递，sync_turn 回合结束时回填效用。
+                self._pending_utility = (str(recall_id), list(_delivered))
         except Exception as exc:  # noqa: BLE001 — fail-open is the provider contract
             logger.debug("ouroboros prefetch failed: %s", exc)
             self._last_recall_count = None
@@ -423,6 +423,17 @@ class OuroborosMemoryProvider:
             )
             return
         session = str(session_id or self._session_id or "")
+        # W4 (spec §11): 回合结束回填上一轮投递效用（fail-open，不阻断写回合）。
+        _pend = getattr(self, "_pending_utility", None)
+        if _pend:
+            try:
+                _rid, _ids = _pend
+                if _rid and _ids:
+                    core.record_utility(list(_ids), helpful=True,
+                                        query_id=str(_rid))
+            except Exception:  # noqa: BLE001 — measurement must not break turns
+                pass
+            self._pending_utility = None
         written = 0
         written_ids = []
         failed = 0

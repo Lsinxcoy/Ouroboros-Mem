@@ -285,6 +285,18 @@ CREATE INDEX IF NOT EXISTS ix_exp_adopt_recall ON experience_adoptions(recall_id
 - **W4 归因审计探针**：先审计后开工——查 `task_traces`/`mechanism_effects`
   近窗行数，确认 `attribute_recall`/`record_utility` 是否真实发生（§8 风险 1）；
   无真实行则先修 provider 接线再谈经验机制。
+  **审计结论（2026-12-12，生产库实测）**：`recall_events=172` 行在真写
+  （`recall:by_query` 159 + `hybrid_v2` 13，`used_ids` 非空 171 行——归因层
+  通）；但 `later_effect`/`effect_status` 全 NULL、`task_traces=0`、
+  `mechanism_effects` 仅 1 行（embed 异常）。断点在效用回填：全仓仅测试调
+  `record_utility`，provider 两路径（`provider.py`、`hermes_memory_provider`）
+  都只调 `attribute_recall`（投递即用）而不回填效果——「是否真有用」从未被
+  记录，§8 风险 1 的担忧以另一种形态成立（归因通、回填断）。
+  **W4 修复（已在本节冻结）**：`prefetch` 记下本轮 `recall_id` 与投递 ids；
+  `sync_turn`（回合结束、下一轮 prefetch 之前）对上一轮 ids 调
+  `record_utility(query_id=recall_id, helpful=True)`（投递即注入、回合正常
+  结束即记 helpful，与 E0-2 投递即归因同口径），未结束/异常不回填。
+  回填是宿主侧回合边界动作，核心仍不调 LLM/网络。
 
 顺序：W4（审计，只读）→ W1（路由，纯增量）→ W2（开箱两槽，须全量回归）→
 W3（hops 字段，bench 侧）。每片：RED 测试 → 实现 → 全量回归 → 提交。

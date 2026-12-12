@@ -76,15 +76,28 @@ class MemoryProvider:
                                   return_meta=True, **kwargs)
         hits = res["hits"]
         if self.attribute:
-            self.core.attribute_recall(
-                res.get("recall_id") or res.get("query_id"),
-                [h["item"]["id"] for h in hits])
+            _rid = res.get("recall_id") or res.get("query_id")
+            _ids = [h["item"]["id"] for h in hits]
+            self.core.attribute_recall(_rid, _ids)
+            # W4 (spec §11): 暂存本轮投递，回合正常结束时由 sync_turn 回填效用。
+            self._pending_utility = (_rid, list(_ids))
         return hits
 
     def sync_turn(self, user_text: str | None = None,
                   assistant_text: str | None = None, *,
                   source: dict | None = None) -> dict:
         """Persist the visible parts of one turn; core dedupe handles repeats."""
+        # W4 (spec §11): 回合结束=上一轮投递已注入且未异常，回填效用（fail-open）。
+        _pend = getattr(self, "_pending_utility", None)
+        if _pend:
+            try:
+                _rid, _ids = _pend
+                if _rid and _ids:
+                    self.core.record_utility(list(_ids), helpful=True,
+                                             query_id=str(_rid))
+            except Exception:  # noqa: BLE001 — 回填是测量，不阻断回合
+                pass
+            self._pending_utility = None
         if self.extractor is not None:
             return self.core.ingest_turn(
                 user_text, assistant_text, extractor=self.extractor,
