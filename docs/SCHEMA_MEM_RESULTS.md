@@ -476,6 +476,45 @@ seeing results.
 embedding endpoint/host work; the gate threshold is unchanged. Flags stay
 off.
 
+## Endpoint remediation plan — E1/E2/E3 (registered 2026-12-11)
+
+Measured after the rounds 3–5 outcome (same persisted result JSONs):
+
+- All six full-gate rounds used embedder `all-minilm` (dim 384); the
+  `smollm3` `keep_alive` rejection seen in probing was a non-embedding
+  model residual and is unrelated to the gate rounds.
+- Experiment-arm p50 (66.9–92.7 ms) exceeds baseline p50 (37.0–51.2 ms)
+  by ~30–40 ms **per query on average** — a steady-state cost, not only
+  cold-load tail (cold load explains the >80 ms mass, 28–81%, and the p95
+  straddle across 2×).
+- Ollama native `/api/embed` with integer `keep_alive: -1` pins the model
+  (`ollama ps` → `UNTIL Forever`); the string `"-1"` is rejected
+  (`time: missing unit in duration "-1"`). The adapter's `from_env`
+  converts numeric strings to int, but direct construction with
+  `keep_alive="-1"` sent the string verbatim — a silent no-op pin.
+
+Plan (fixed order, thresholds unchanged):
+
+- **E1**: normalize `keep_alive` in the adapter constructor (numeric
+  string → int) so every construction path pins; document the env var.
+- **E2**: warm-state decomposition on the persisted conv-26 corpus:
+  embed-call time vs remainder for baseline and schema arms; locate the
+  steady ~30–40 ms experiment-arm delta.
+- **E3**: three fresh full-gate runs under the pre-registered rule above
+  (median ≤ 1.8, max ≤ 2.0, CI lower > 0, failed rate ≤ 1%). Pass →
+  enable schema flags in production config; fail → flags stay off and
+  the next step is host work, not a smaller scan cap.
+
+E2 outcome (warm-state decomposition on the persisted profile pair,
+`ourob-profile-1q6fu8gq/sample.db.{baseline,schema}`, 72 queries/arm,
+model pinned): baseline arm p50 39.3 ms / p95 47.2 ms; schema arm p50
+41.0 ms / p95 53.8 ms; `embed()` alone p50 13.6 ms. **In warm state the
+schema channel adds ~2 ms, not ~30–40 ms.** The steady-state delta seen
+in the six gate rounds is therefore runtime interference at the endpoint
+(cold reloads / contention), the very thing the integer pin removes.
+E3 runs under the pin; if interference persists at the same rate the
+verdict is unchanged and flags stay off.
+
 ## Commands
 
 ```bash

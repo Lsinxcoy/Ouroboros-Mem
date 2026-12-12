@@ -77,6 +77,12 @@ class OpenAIEmbedder:
         # the model in memory (no unload/reload latency spikes); a duration
         # string ("10m") or seconds int bounds it. None keeps the OpenAI
         # wire shape untouched for non-Ollama endpoints.
+        # E1: normalize a numeric string ("-1", "300") to int here so every
+        # construction path pins — Ollama rejects the string form ("time:
+        # missing unit in duration \"-1\""), which otherwise silently
+        # disables the pin that the p95 gate depends on.
+        if isinstance(keep_alive, str) and keep_alive.strip().lstrip("+-").isdigit():
+            keep_alive = int(keep_alive.strip())
         self.keep_alive = keep_alive
         self.spec = EmbeddingSpec(
             model_id=self.model, dim=int(dim), normalize=bool(normalize)

@@ -223,6 +223,19 @@ def test_keep_alive_sent_only_when_configured(fake_endpoint):
     plain.close()
 
 
+def test_keep_alive_string_normalized_to_int(fake_endpoint):
+    """E1: direct construction with keep_alive=\"-1\" must pin on the wire
+    as integer -1 (Ollama rejects the string form)."""
+    url, state = fake_endpoint
+    pinned = OpenAIEmbedder(base_url=url, model="test-model", dim=3,
+                            max_retries=0, keep_alive="-1")
+    state.embedders.append(pinned)
+    pinned.embed(["hello"])
+    assert state.calls[-1].get("keep_alive") == -1
+    assert isinstance(state.calls[-1].get("keep_alive"), int)
+    pinned.close()
+
+
 def test_from_env_keep_alive_parsing(monkeypatch):
     monkeypatch.setenv("OURO_EMBED_KEEP_ALIVE", "-1")
     assert OpenAIEmbedder.from_env().keep_alive == -1
