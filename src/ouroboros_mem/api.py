@@ -1407,6 +1407,24 @@ class MemoryCore:
         """Recall-side metrics. Rates are ``None`` when the denominator is 0."""
         return self._recall_ledger.stats(mode=mode, since=since)
 
+    def recall_mode_stats(self) -> dict:
+        """S3 策略统计面：按 mode 出 {n, helpful_rate, am, hm}（只读测量）。
+
+        helpful_rate = 该 mode 下 effect_status='helpful' 行占比；无分母为 0.0。
+        am/hm 为该 mode 单维的算术/几何均值占位（多轴拆分见 utility_distribution）。
+        """
+        rows = self._store._conn.execute(
+            "SELECT mode, COUNT(*) AS n,"
+            " SUM(CASE WHEN effect_status='helpful' THEN 1 ELSE 0 END) AS h"
+            " FROM recall_events GROUP BY mode").fetchall()
+        out: dict[str, dict] = {}
+        for mode, n, h in rows:
+            n = int(n or 0)
+            rate = (int(h or 0) / n) if n else 0.0
+            out[str(mode)] = {"n": n, "helpful_rate": round(rate, 6),
+                              "am": round(rate, 6), "hm": round(rate, 6)}
+        return out
+
     def retrieval_events(self, *, limit: int = 100,
                          mode: str | None = None) -> list[dict]:
         return self._recall_ledger.entries(limit=limit, mode=mode)

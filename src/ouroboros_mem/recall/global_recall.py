@@ -61,6 +61,18 @@ class GlobalRecall:
             out.append(h)
         out.sort(key=lambda h: (-h["score"], h["item"]["id"]))
         out = dedupe_hits(core._assemble(out, req.k, None), req.k)
+        # S3 consume 链（强化方案第 3 项）：global 不走 core.query()，故不自动写
+        # consume 审计。与 W4 同构：用外层 event_id 写 audit consume（fail-open），
+        # 使 record_utility(query_id=recall_id) 的 consumed_ids 校验可查。
+        _qid = req.extras.get("event_id")
+        if _qid:
+            try:
+                core._store.log(
+                    now, "consume", None,
+                    {"query_id": str(_qid),
+                     "ids": [h["item"]["id"] for h in out]})
+            except Exception:
+                pass
         route_meta = core._record_routes(list(ROUTES), rankings, selected_ids(out))
         return RecallResult(hits=out, meta={
             "mode": "global", "routes": route_meta, "candidates": len(rows),
