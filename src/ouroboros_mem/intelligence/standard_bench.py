@@ -323,10 +323,16 @@ def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
         raise ValueError("schema variant requires schema_extractor")
     baseline_path = db_path + ".baseline"
     schema_path = db_path + ".schema"
+    # IVF 分区探针：默认 0 = 精确全扫（预注册口径不变）；判门时可用环境变量
+    # OURO_IVF_NPROBE=8 显式开启（vector 通道近似，recall 有损，需单独判读）。
+    import os as _os
+    _ivf_nprobe = int(_os.environ.get("OURO_IVF_NPROBE", "0") or "0")
     baseline_core = MemoryCore(baseline_path, embedder=embedder,
-                               config={"intelligence_enabled": True})
+                               config={"intelligence_enabled": True,
+                                       "ivf_nprobe": _ivf_nprobe})
     schema_core = MemoryCore(schema_path, embedder=embedder, config={
         "intelligence_enabled": True,
+        "ivf_nprobe": _ivf_nprobe,
         "schema_units_enabled": True,
         "schema_links_enabled": bool(schema_variant != "schema_no_links"),
         "schema_retrieval_enabled": True,
