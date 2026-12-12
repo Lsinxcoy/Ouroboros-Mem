@@ -1,6 +1,6 @@
 # MMMem 借用方案 — 任务感知经验巩固（2611.30287）
 
-- 版本：v3（2026-12-11，新增 SAG2 四借鉴 R5–R8；R1–R4 见 §3.7）
+- 版本：v4（2026-12-12，新增 §3.9 全接线决策；v3：2026-12-11 SAG2 R5–R8）
 - 对象：`E:/Ouroboros Mem`（`src/ouroboros_mem/`）
 - 论文锚：arXiv:2611.30287《MMMem: Self-Improving Agents with Task-Aware Multimodal Experience Consolidation》（§3.3 经验巩固/留存门、§4.3 消融、§5 Limitations）；arXiv:2611.27780v2《Search-RSI》（§3.2 不可达负样本、§4.1 前沿诊断 Eq.4、§4.2 同步支撑注入、§4.3 策略引导准入）；arXiv:2610.22588v2《SAG2: Embedding-Free Multi-Hop Retrieval with BM25 and Decision Models》（方法见报告 §3、评测见 §4；实现以官方 bench `sag2.py` 1048 行为准。桌面端 SAG-Wiki 为产品实现，不作机制引用）。数字均为论文自报，未独立复测；本方案只借机制，不借数字预期。
 - 纪律：先固化（本文件）→ 再实现 → 再验证。新能力默认关闭、fail-open；schema 纯增量；核心零第三方依赖、不调 LLM/网络。
@@ -256,3 +256,35 @@ CREATE INDEX IF NOT EXISTS ix_exp_adopt_recall ON experience_adoptions(recall_id
 - 图像/页面生成视图、LoRA/任何参数训练、核心内 LLM 调用（生成器仅宿主侧）、RL/GRPO/任务合成/探针准入（Search-RSI 训练侧整套不借）、Jev 本体与 FTS5 索引形态（宿主适配器另行立项；核心继续用 `bm25.py` 近似）；
 - 用墙钟时间冒充任务钟；用 access_count 代替采用判据；
 - 因经验过期而物理删除源记录；改动既有门禁阈值或 schema flags 默认值。
+
+## 11. 全接线决策（W1–W4，2026-12-12 用户拍板）
+
+用户决策：全部模块接线才算数，设计不用即浪费。本节固化接法与边界；
+**不改变**预注册门阈值、schema flags 默认值与 §9 验收门。
+
+- **W1 recall 策略自动路由**：`api.recall(mode=None)` 时按纯启发式特征
+  （query 空否、goal/session/working_state 有无、显式 extras 标记）选策略，
+  映射冻结如下；选择结果写入既有台账（`mode=recall:<canonical>`），
+  策略失败仍 fail-open 回退 `query()`。显式 `mode=` 优先，行为不变。
+  - 空 query → `global`；有 goal → `goal_directed`；有 session 且
+    working_state → `state_grounded`；query 长（≥8 词）→ `iterative`；
+    默认 → `by_query`。其余策略（adaptive/beam/causal/confident/decay/
+    diverse/evidence/four_network/generative/hela/memory_v2）只经显式
+    mode/MCP/provider 工具调用进入——全注册、全可达、有台账，但不自动路由
+    （自动路由需真实分布证据，无证据不猜）。
+- **W2 效率槽位开箱**：`expansion_stats_cache`、`expansion_rerank` 默认开
+  （D2/D1 已实测：缓存 −23% p50 且写入即失效有变异验齿；重打分只重排
+  已有命中）。`parallel_fetch` 维持预留空转（共享连接已证不安全，须先做
+  Store 每线程连接改造，不得强开）。`expansion_gate` 维持默认关（强头
+  噪声带，无标注拟合前不开）。
+- **W3 R2 四跳接线**：`bench.run()` 逐例写 `hops` 四跳命中
+  （extract/link/expand/final，纯测量）；`hop_disagreement` 已有纯函数，
+  接线后方差有真实数据源。逐跳定义：
+  `extract_hit`=gold∩evidence_map 源命中；`link_hit`=经 schema link 命中；
+  `expand_hit`=`query_expanded` 轮次命中；`final_hit`=最终 top-k 命中。
+- **W4 归因审计探针**：先审计后开工——查 `task_traces`/`mechanism_effects`
+  近窗行数，确认 `attribute_recall`/`record_utility` 是否真实发生（§8 风险 1）；
+  无真实行则先修 provider 接线再谈经验机制。
+
+顺序：W4（审计，只读）→ W1（路由，纯增量）→ W2（开箱两槽，须全量回归）→
+W3（hops 字段，bench 侧）。每片：RED 测试 → 实现 → 全量回归 → 提交。

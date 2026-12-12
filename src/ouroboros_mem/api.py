@@ -2415,7 +2415,22 @@ class MemoryCore:
         """统一召回入口：按 mode 选择策略，异常一律回退旧 ``query``。"""
         from .recall import (RecallRequest, RecallResult, canonical_mode,
                              get_strategy)
-        requested = mode or ("by_query" if str(q or "").strip() else "global")
+        # W1 (spec §11): mode=None 时按纯启发式特征自动选策略；选择写进台账
+        # (mode=recall:<canonical>)，策略失败仍 fail-open 回退 query()。
+        # 显式 mode 优先，行为不变。无真实分布证据前不自动路由其余 12 策略。
+        if mode is None:
+            _q = str(q or "").strip()
+            if not _q:
+                mode = "global"
+            elif kwargs.get("goal"):
+                mode = "goal_directed"
+            elif kwargs.get("session") and kwargs.get("working_state") is not None:
+                mode = "state_grounded"
+            elif len(_q.split()) >= 8:
+                mode = "iterative"
+            else:
+                mode = "by_query"
+        requested = mode
         canonical = canonical_mode(requested)
         extras = dict(kwargs)
         req = RecallRequest(
