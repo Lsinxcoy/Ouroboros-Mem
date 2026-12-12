@@ -124,10 +124,13 @@ def _rr_fixture(mem, src_ok):
 def test_query_expanded_rr_protected_and_legacy_order(mem, src_ok):
     # R7: flag-off path must reproduce legacy append order exactly and mark
     # the hop0 head as protected (clones only, base dict untouched).
+    # W2 (spec §11) flipped the slot default to ON; the legacy-order contract
+    # is now exercised via the explicit rerank_expanded=False parameter.
     _rr_fixture(mem, src_ok)
     base = mem.query("deploy", k=5, track=False)
     out = mem.query_expanded("deploy", k=6, expansion_limit=2,
-                             max_df_ratio=0.5, track=False)
+                             max_df_ratio=0.5, track=False,
+                             rerank_expanded=False)
     head_ids = [h["item"]["id"] for h in base[:1]]
     assert out[0]["item"]["id"] == head_ids[0]
     assert out[0]["breakdown"].get("protected") is True

@@ -3161,8 +3161,9 @@ class MemoryCore:
         try:
             from .bm25 import CorpusStats
             now = self._clock()
+            # W2 (spec §11): 开箱默认开——D2 实测 −23% p50 且写入即失效有变异验齿。
             use_cache = (bool(stats_cache) if stats_cache is not None
-                         else bool(self._slot("expansion_stats_cache", False)))
+                         else bool(self._slot("expansion_stats_cache", True)))
             stats = None
             if use_cache:
                 fp = self._corpus_fingerprint(now)
@@ -3222,8 +3223,9 @@ class MemoryCore:
                 out_base.append(clone)
             out_base += base[protected_n:]
             merged = out_base + extra
+            # W2 (spec §11): 开箱默认开——R5 只重排已有命中、无二次召回。
             rerank = (bool(rerank_expanded) if rerank_expanded is not None
-                      else bool(self._slot("expansion_rerank", False)))
+                      else bool(self._slot("expansion_rerank", True)))
             if rerank and extra:
                 # R5: same-pool re-sort by fused score, protected head pinned.
                 head = [h for h in merged if h.get("breakdown", {}).get("protected")]
