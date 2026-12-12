@@ -1546,6 +1546,44 @@ class MemoryCore:
         return {"by_kind": by_kind, "by_status": by_status,
                 "current": current, "peak": peak}
 
+    def export_dump(self, path: str, *, include_audit: bool = True) -> dict:
+        """S7 导出逃生通道：只读 dump（items + audit + vectors 计数）。
+
+        槽位 `export_enabled` 默认关；关时抛 InvalidPayload。
+        只读：不改变库内任何行（用普通 SELECT，写目标文件）。
+        """
+        if not bool(self._slot("export_enabled", False)):
+            from .errors import InvalidPayload
+            raise InvalidPayload("export disabled (slot export_enabled=False)")
+        import json as _json
+        items = self._store.all_items(include_metric=False,
+                                      exclude_archived=False)
+        n_vectors = 0
+        try:
+            n_vectors = int(self._store._conn.execute(
+                "SELECT COUNT(*) FROM item_vectors").fetchone()[0])
+        except Exception:
+            n_vectors = 0
+        n_audit = 0
+        with open(str(path), "w", encoding="utf-8") as fh:
+            for it in items:
+                rec = {"_table": "items"}
+                rec.update({k: it.get(k) for k in
+                            ("id", "kind", "content", "tier", "importance",
+                             "created_at", "hash", "version")})
+                fh.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+            if include_audit:
+                for (ts, action, target, detail) in self._store._conn.execute(
+                        "SELECT ts, action, target, detail FROM audit ORDER BY ts"):
+                    n_audit += 1
+                    fh.write(_json.dumps(
+                        {"_table": "audit", "ts": ts, "action": action,
+                         "target": target, "detail": detail},
+                        ensure_ascii=False) + "\n")
+            fh.write(_json.dumps({"_table": "vectors", "count": n_vectors},
+                                 ensure_ascii=False) + "\n")
+        return {"items": len(items), "audit": n_audit, "vectors": n_vectors}
+
     def retrieval_events(self, *, limit: int = 100,
                          mode: str | None = None) -> list[dict]:
         return self._recall_ledger.entries(limit=limit, mode=mode)
