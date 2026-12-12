@@ -131,6 +131,38 @@ def test_bench_per_case_records_gold_and_failure_class(mem, src_ok):
                              "unlabeled": 0}
 
 
+def test_bench_run_records_four_hops_w3(mem, src_ok):
+    """W3 (spec §11): run() per-case carries hops (extract/link/expand/final)
+    computed from hit breakdowns; hop_disagreement over real rows is non-trivial."""
+    from ouroboros_mem.intelligence.bench import hop_disagreement
+    ids = _seed(mem, src_ok)
+    cases = [
+        {"case_id": "hit", "query": "alpha",
+         "gold_evidence_ids": [ids[0]], "split": "heldout"},
+        {"case_id": "miss", "query": "nomatchwordzzz",
+         "gold_evidence_ids": [ids[1]], "split": "heldout"},
+    ]
+    res = run(mem, cases, split="heldout", use_hybrid_v2=True)
+    rows = {r["case_id"]: r for r in res["per_case"]}
+    for cid in ("hit", "miss"):
+        hops = rows[cid].get("hops")
+        assert hops is not None, cid
+        assert set(hops) == {"extract_hit", "link_hit", "expand_hit",
+                             "final_hit"}
+        assert all(isinstance(v, bool) for v in hops.values())
+    # gold retrieved in final top-k -> final_hit True; missed -> False
+    assert rows["hit"]["hops"]["final_hit"] is True
+    assert rows["miss"]["hops"]["final_hit"] is False
+    # disagreement over real rows: extract/final p=0.5 -> V=0.25 (max);
+    # three hops tie at p=0.5 (link/expand are False on both rows here? no—
+    # both rows False gives p=0.0, V=0.0), priority groups the p=0.5 hops first.
+    out = hop_disagreement(res["per_case"])
+    assert out["n"] == 2
+    assert out["rates"]["final_hit"] == 0.5
+    assert abs(out["variance"]["final_hit"] - 0.25) < 1e-12
+    assert out["priority"][:2] == ["extract_hit", "final_hit"]
+
+
 def test_hop_disagreement_variance(mem):
     """R2: per-hop hit rates and V[p]=p(1-p) disagreement."""
     from ouroboros_mem.intelligence.bench import hop_disagreement

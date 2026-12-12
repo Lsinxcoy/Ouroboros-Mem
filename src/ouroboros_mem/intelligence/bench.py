@@ -204,6 +204,24 @@ def run(core, cases: list[dict], *, mode: str = "query",
         m["gold_evidence_ids"] = sorted(gold)
         m["failure_class"] = _failure_class(m.get("recall_at_5"), gold,
                                           retrieved, _existing_ids)
+        # W3 (spec §11): R2 四跳现场计算（纯测量，不增查询成本）。
+        _hit_ids = {str((h.get("item") or {}).get("id")) for h in hits}
+        _link_ids, _expand_ids = set(), set()
+        for _h in hits:
+            _bd = _h.get("breakdown") or {}
+            _iid = str((_h.get("item") or {}).get("id"))
+            if _bd.get("via_schema_link"):
+                _link_ids.add(_iid)
+            if _bd.get("expansion"):
+                _expand_ids.add(_iid)
+        # evidence_map 展开后的源证据命中（schema 臂的 extract 层）。
+        _src_hit = bool(gold & retrieved)
+        m["hops"] = {
+            "extract_hit": _src_hit,
+            "link_hit": bool(gold & _link_ids),
+            "expand_hit": bool(gold & _expand_ids),
+            "final_hit": bool(gold & _hit_ids),
+        }
         m.update({"case_id": case["case_id"], "n_hits": len(hits),
                   "latency_ms": round(latencies[-1], 3),
                   "context_chars": sum(len(h["item"].get("content") or "")
