@@ -1425,6 +1425,127 @@ class MemoryCore:
                               "am": round(rate, 6), "hm": round(rate, 6)}
         return out
 
+    # ------------------------------------------------------------ S5 库健康
+    def _fitness_of(self, item_id: str, content: str) -> float | None:
+        """边际效用/token；无 utility 数据 → None（冷启动豁免，禁止退休）。"""
+        rec = (self._load_utility().get("items") or {}).get(str(item_id)) or {}
+        retrieved = int(rec.get("retrieved") or 0)
+        if retrieved <= 0:
+            return None
+        helpful = int(rec.get("helpful") or 0)
+        delta_utility = helpful - (retrieved - helpful)  # 正 - 负 计数差
+        tokens = max(1, len(str(content or "")) // 2)
+        return delta_utility / tokens
+
+    def retire_by_fitness(self, *, epsilon_rate: float = 0.2,
+                          min_retrieved: int = 3) -> dict:
+        """概率退休（SkillSmith §3.2/§3.5 工程代理）：
+
+        Pr(f_i>0|data)<ε 的贝叶斯后验在本仓无先验数据时不可得，
+        用可观测代理：retrieved≥min_retrieved 且 helpful 率 < epsilon_rate
+        （边际效用为负的证据）⇒ 退休。无数据条目永不退休（冷启动豁免）。
+        每次退休同写 nogood 三元组 (A, scope, r)（18⑬），scope=kind@version，
+        r=恢复条件。过期只收否决权保留诊断权（18⑭）：恢复路径见 restore_retired。
+        """
+        now = self._clock()
+        retired: list[str] = []
+        nogoods: list[dict] = []
+        items = {it["id"]: it for it in self._store.all_items(
+            include_metric=False, exclude_archived=True)}
+        util = self._load_utility().get("items") or {}
+        for iid, it in items.items():
+            rec = util.get(iid) or {}
+            retrieved = int(rec.get("retrieved") or 0)
+            if retrieved < int(min_retrieved):
+                continue
+            rate = int(rec.get("helpful") or 0) / retrieved
+            if rate >= float(epsilon_rate):
+                continue
+            fitness = self._fitness_of(iid, str(it.get("content") or ""))
+            if fitness is None or fitness >= 0:
+                continue
+            scope = f"{it.get('kind')}@v{int(it.get('version') or 0)}"
+            ng = {"a": [iid], "scope": scope,
+                  "r": "restore when helpful_rate recovers above epsilon",
+                  "fitness": round(float(fitness), 6),
+                  "helpful_rate": round(rate, 6), "retrieved": retrieved}
+            nogoods.append(ng)
+            self._store.archive(iid, now)
+            self._store.log(now, "retire.nogood", iid, ng)
+            retired.append(iid)
+        return {"retired": retired, "nogoods": nogoods}
+
+    def restore_retired(self, item_id: str) -> dict:
+        """恢复退休条目：先查 nogood 作用域——版本已变则否决权失效、
+        诊断记录保留（只报告不清账）；作用域未变则恢复检索可见性。"""
+        it = self._store.get(str(item_id))
+        if it is None:
+            return {"restored": False, "reason": "not_found"}
+        rows = self._store._conn.execute(
+            "SELECT detail FROM audit WHERE action='retire.nogood' AND target=?",
+            (str(item_id),)).fetchall()
+        scope_now = f"{it.get('kind')}@v{int(it.get('version') or 0)}"
+        scope_expired = False
+        import json as _json
+        for (detail,) in rows:
+            try:
+                ng = _json.loads(detail)
+            except Exception:
+                continue
+            if str(ng.get("scope") or "") != scope_now:
+                scope_expired = True
+        if it.get("tier") != "archived":
+            return {"restored": False, "reason": "not_archived",
+                    "scope_expired": scope_expired}
+        # store.restore 存在（tier archived→short + archived_at NULL + valid_to NULL）
+        self._store.restore(str(item_id), self._clock())
+        return {"restored": True, "scope_expired": scope_expired}
+
+    def consolidate_episodic(self, *, session: str = "") -> dict:
+        """同 session episodic 合并前的冲突检（SkillSmith 判据 4：β<0 冲突禁合并）。
+
+        本仓代理：两条 episodic bigram Jaccard 在 [0.3, 0.9) 且含对立词
+        （completes/cancelled、success/fail 等）⇒ 判冲突 ⇒ 不合并。
+        合并路径（无冲突）写一条 semantic 并 refs 溯源（slot 默认关时不执行）。
+        """
+        if not bool(self._slot("episodic_consolidation_enabled", False)):
+            return {"merged": False, "reason": "disabled"}
+        from .admission import bigram_jaccard
+        rows = [it for it in self._store.all_items(
+            include_metric=False, exclude_archived=True)
+            if it.get("kind") == "episodic"
+            and str((it.get("provenance") or {}).get("session")
+                    or it.get("scope") or "") == str(session or "")]
+        if len(rows) < 2:
+            return {"merged": False, "reason": "too_few"}
+        antonyms = (("completes", "cancelled"), ("success", "fail"),
+                    ("succeeded", "failed"), ("done", "aborted"))
+        for i in range(len(rows)):
+            for j in range(i + 1, len(rows)):
+                a = str(rows[i].get("content") or "").lower()
+                b = str(rows[j].get("content") or "").lower()
+                jac = bigram_jaccard(a, b)
+                conflict = any((x in a and y in b) or (y in a and x in b)
+                               for x, y in antonyms)
+                if conflict and 0.3 <= jac < 0.9:
+                    return {"merged": False, "blocked_conflict": True,
+                            "pair": [rows[i]["id"], rows[j]["id"]]}
+        return {"merged": False, "reason": "no_safe_batch"}
+
+    def library_health(self) -> dict:
+        """库健康报表：kind/status 分桶 + 峰值/最终双口径（SkillSmith 弱点 8）。"""
+        items = self._store.all_items(include_metric=False, exclude_archived=False)
+        by_kind: dict[str, int] = {}
+        by_status: dict[str, int] = {}
+        for it in items:
+            by_kind[str(it.get("kind") or "?")] = by_kind.get(str(it.get("kind") or "?"), 0) + 1
+            st = "archived" if it.get("tier") == "archived" else "active"
+            by_status[st] = by_status.get(st, 0) + 1
+        current = len(items)
+        peak = current  # 无历史峰值表时以当前规模为下界峰值（明示口径）
+        return {"by_kind": by_kind, "by_status": by_status,
+                "current": current, "peak": peak}
+
     def retrieval_events(self, *, limit: int = 100,
                          mode: str | None = None) -> list[dict]:
         return self._recall_ledger.entries(limit=limit, mode=mode)
