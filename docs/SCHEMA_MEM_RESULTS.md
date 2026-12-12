@@ -608,3 +608,23 @@ in `docs/STRENGTHENING_PLAN.md` (paper layer vs engineering layer); plan file
 Full suite after landing: **455 passed, 3 skipped** (baseline 430; +25 tests).
 Gate thresholds and schema flag defaults unchanged. Remaining: regenerate
 `assets/social-preview.png` badge count (binary asset, tracked separately).
+
+## E3-preflight batch (2026-12-12, user-stopped after round 1)
+
+Preflight (30 queries, persisted pair):
+- endpoint 1-thread p50 20.3ms (gate 30ms pass), p95 153ms (tail = shared-endpoint load);
+  concurrency 3→58ms, 6→113ms (Ollama serialization).
+- three-arm: lexical p50 30.1/p95 33.2; hybrid-off 30.3/35.1; hybrid-on 33.7/42.8
+  → ratio 1.12x (p50) / 1.29x (p95).
+
+E3 round 1 (full, muse-ember-1.1-free, keep_alive=-1):
+- baseline recall@5 0.1921, p50 39.3ms, p95 48.4ms, tokens 700090
+- experiment recall@5 0.3456, p50 72.4ms, p95 109.5ms, tokens 502416
+- gate: delta +0.1535, CI95 [0.1317, 0.1731] (>0 pass), p95_ratio 2.2615, eligible=false
+
+Rounds 2-3 aborted by user (max already >2.0 after round 1; continuing would
+burn extractor quota without changing the verdict). Flags remain OFF.
+Diagnosis stands: schema channel cost is small (preflight ratio 1.12x);
+full-gate ratio is dominated by endpoint contention during the timed window
+(extraction concurrency=6 squeezes the shared embed endpoint). Root-cause
+hunt continues; no threshold change, no extra rounds.
