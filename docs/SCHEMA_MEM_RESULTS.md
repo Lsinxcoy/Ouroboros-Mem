@@ -588,3 +588,23 @@ OURO_SCHEMA_PROMPT_VERSION default schema-v1
 - Disable `schema_update_enabled` to stop versioned update jobs.
 - Existing `schema_units` and `schema_links` rows may remain; they are inert when
   the flags are off. No destructive migration is required.
+
+## Strengthening landing S1–S7 (2026-12-12)
+
+Paper-grounded strengthening plan landed in seven slices. Basis split is kept
+in `docs/STRENGTHENING_PLAN.md` (paper layer vs engineering layer); plan file
+`docs/superpowers/plans/2026-12-12-strengthening-landing.md`.
+
+| Slice | Mechanism | Default | Evidence |
+|---|---|---|---|
+| S1 | EVAF dual-factor write admission (`admission.py`) + provider junk/receipt filters | `write_admission_enabled=False` | `test_write_admission.py` 9 tests; mutation (threshold→0) red |
+| S2 | utility helpful-rate aggregation + ranking multiplier + HM melt + distribution | `utility_in_ranking=False` | `test_utility_loop.py` 6 tests; mutation (melt removed) red |
+| S3 | global consume chain (W4-homolog) + `recall_mode_stats` | always-on consume write (fail-open) | `test_global_consume.py` 3 tests; mutation red |
+| S4 | schema preflight probe (endpoint gate p50>30ms → defer, three-arm quiet decomposition) | n/a (script, no flags) | `scripts/schema_preflight.py` compiles; no flag flips |
+| S5 | fitness probabilistic retirement + nogood `(A,scope,r)` + scope-checked restore + conflict-gated consolidate | `episodic_consolidation_enabled=False` | `test_library_health.py` 5 tests |
+| S6 | registry-restore autouse fixture; dev-command/invariant docs | n/a | pollution-order suite green |
+| S7 | read-only export dump | `export_enabled=False` | `test_export_dump.py` 2 tests |
+
+Full suite after landing: **455 passed, 3 skipped** (baseline 430; +25 tests).
+Gate thresholds and schema flag defaults unchanged. Remaining: regenerate
+`assets/social-preview.png` badge count (binary asset, tracked separately).
