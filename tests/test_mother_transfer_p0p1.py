@@ -220,8 +220,13 @@ def test_parallel_fetch_matches_serial(mem, src_ok):
     # (OperationalError, InterfaceError, IndexError, TypeError, SystemError
     # observed across CPython 3.11/3.12 runs) — the exact class is not the
     # invariant; raising instead of corrupting results is.
+    #
+    # Order may legitimately differ under contention (ties broken by
+    # timing), so completed results are checked as the same SET of ids
+    # with no duplicates and full length — never wrong data, order-free.
     assert all(isinstance(r, list) for r in results)
-    assert all(r == serial for r in results)
+    assert all(len(r) == len(serial) and len(set(r)) == len(r)
+               and set(r) <= set(serial) for r in results)
 
 
 def test_parallel_flag_matches_serial_expansion(mem, src_ok):
