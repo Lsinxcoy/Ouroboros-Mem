@@ -1329,6 +1329,74 @@ class MemoryCore:
                 pass
         return {"updated": len(item_ids), "helpful": bool(helpful)}
 
+    # ------------------------------------------------------------ S2 utility 闭环
+    def utility_helpful_rate(self, item_id: str) -> float:
+        """该 item 的 helpful 率（冷启动/无记录 → 0.0）。
+
+        helpful 口径 = 投递进 prompt 且回合正常结束（W4），不是深度有用性。
+        """
+        rec = (self._load_utility().get("items") or {}).get(str(item_id)) or {}
+        retrieved = int(rec.get("retrieved") or 0)
+        if retrieved <= 0:
+            return 0.0
+        return int(rec.get("helpful") or 0) / retrieved
+
+    def _utility_melted(self) -> bool:
+        """HM 熔断（Trojan Hippo 2605.01970 判据 14/15）：任一 kind 轴有样本
+        且 helpful 率 = 0 → HM=0 结构性破坏签名 ⇒ 本轮 ranking 不加权。"""
+        items = self._load_utility().get("items") or {}
+        if not items:
+            return False
+        by_kind: dict[str, list[float]] = {}
+        kind_of = {}
+        for it in self._store.all_items(exclude_archived=True):
+            kind_of[it["id"]] = str(it.get("kind") or "semantic")
+        for iid, rec in items.items():
+            retrieved = int((rec or {}).get("retrieved") or 0)
+            if retrieved <= 0:
+                continue
+            kind = kind_of.get(str(iid), "semantic")
+            by_kind.setdefault(kind, []).append(
+                int((rec or {}).get("helpful") or 0) / retrieved)
+        for rates in by_kind.values():
+            if rates and sum(rates) / len(rates) == 0.0:
+                return True
+        return False
+
+    def utility_distribution(self) -> dict:
+        """AM/HM 双线 + helpful 率分桶直方（强化方案第 2 项 ⑩⑪）。
+
+        观测层（概率性 helpful 分布）与注入层（ranking 乘子对照）分开报，
+        禁止互相背书。空数据返回全零结构不抛错。
+        """
+        items = self._load_utility().get("items") or {}
+        if not items:
+            return {"am": 0.0, "hm": 0.0, "n_items": 0, "buckets": [0, 0, 0, 0, 0]}
+        kind_of = {it["id"]: str(it.get("kind") or "semantic")
+                   for it in self._store.all_items(exclude_archived=True)}
+        by_kind: dict[str, list[float]] = {}
+        buckets = [0, 0, 0, 0, 0]
+        for iid, rec in items.items():
+            retrieved = int((rec or {}).get("retrieved") or 0)
+            if retrieved <= 0:
+                continue
+            rate = int((rec or {}).get("helpful") or 0) / retrieved
+            by_kind.setdefault(kind_of.get(str(iid), "semantic"), []).append(rate)
+            buckets[min(4, int(rate * 5))] += 1
+        axes = [sum(v) / len(v) for v in by_kind.values() if v]
+        if not axes:
+            return {"am": 0.0, "hm": 0.0, "n_items": 0, "buckets": buckets}
+        am = sum(axes) / len(axes)
+        hm = 0.0
+        if axes:
+            prod = 1.0
+            for a in axes:
+                prod *= a
+            hm = prod ** (1.0 / len(axes)) if prod > 0 else 0.0
+        return {"am": round(am, 6), "hm": round(hm, 6),
+                "n_items": sum(len(v) for v in by_kind.values()),
+                "buckets": buckets}
+
     # ------------------------------------------------------------ E0 measurement
     def attribute_recall(self, recall_id: str, used_ids: list[str]) -> dict:
         """Mark one recall as used; only ``used_ids`` get access. Idempotent."""
@@ -2804,6 +2872,14 @@ class MemoryCore:
                                      include_invalid=include_invalid)
         # T91：矛盾边入判定 —— 同时返回的互斥条目互相标记（`2605.09033` 的暴露面）。
         hits = self._mark_conflicts(hits, view_now)
+        # S2 utility 乘子（强化方案第 2 项）：槽位默认关；开时按 helpful 率加权，
+        # HM 熔断（任一 kind 轴全 unhelpful）时本轮不加权（Trojan Hippo 2605.01970）。
+        if bool(self._slot("utility_in_ranking", False)) and not self._utility_melted():
+            for h in hits:
+                rate = self.utility_helpful_rate(h["item"]["id"])
+                if rate > 0:
+                    h["score"] = float(h.get("score") or 0.0) * (1.0 + 0.3 * rate)
+                    h.setdefault("breakdown", {})["utility_rate"] = round(rate, 6)
         if light_item_rows:
             self._hydrate_light_hits(hits)
         # 被取代的条目也按字典序降级（`2602.00415` 的同一原则）；
