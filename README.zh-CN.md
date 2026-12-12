@@ -199,8 +199,16 @@ heldout 集重新评测。见[基准报告](docs/BENCH_REPORT.md)。
 ## 开发
 
 ```bash
-PYTHONPATH=src python -m pytest tests -q
+PYTHONPATH="src;.;integrations" python -m pytest tests -q
 ```
+
+Windows 下用 `;` 分隔（不是 `:`），并带上 `.` 与 `integrations`：
+测试会导入 `integrations/` 下的宿主适配器，单独 `PYTHONPATH=src` 会在收集期报
+`ModuleNotFoundError: integrations`。本地收集数与 CI（3.11/3.12）不一致时以 CI 为准。
+
+并发探针只断言安全不变式（不错数据：完成结果是串行结果全长、无重复的子集，
+顺序自由）——不断言错误是否出现、异常类白名单或严格顺序相等，因为时序与失败形态
+随运行时负载与 CPython 版本变化。
 
 ```text
 408 passed, 3 skipped

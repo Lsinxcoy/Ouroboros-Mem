@@ -232,8 +232,18 @@ dashboard.
 ## Development
 
 ```bash
-PYTHONPATH=src python -m pytest tests -q
+PYTHONPATH="src;.;integrations" python -m pytest tests -q
 ```
+
+On Windows use `;` in `PYTHONPATH` (not `:`), and include `.` + `integrations`:
+tests import the host-injected adapters under `integrations/`, so `PYTHONPATH=src`
+alone fails collection with `ModuleNotFoundError: integrations`. CI (3.11/3.12)
+is authoritative for the badge count when local collection differs.
+
+Concurrency probes assert the safety invariant only (no wrong data: completed
+results are a full-length, duplicate-free subset of the serial result, order
+free) — never error occurrence, exception-class allowlists, or strict order
+equality, because timing and failure modes vary by runtime load and CPython version.
 
 ```text
 408 passed, 3 skipped
