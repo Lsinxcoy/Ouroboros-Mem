@@ -86,9 +86,10 @@ def three_arm(core_base, core_schema, queries: list[str]) -> dict:
 
     return {
         "lexical": timed(lambda q: core_base.query(q, k=8, track=False)),
-        "hybrid_off": timed(lambda q: core_base.query_hybrid_v2(q, k=8, track=False)),
+        "hybrid_off": timed(lambda q: core_base.query_hybrid_v2(
+            q, k=8, record_event=False)),
         "hybrid_on": timed(lambda q: core_schema.query_hybrid_v2(
-            q, k=8, use_schema=True, track=False)),
+            q, k=8, use_schema=True, record_event=False)),
     }
 
 
