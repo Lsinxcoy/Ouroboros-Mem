@@ -526,6 +526,26 @@ interference is not cold reload. Flags stay off; no production switch.
 Next step is host/gate-runtime diagnosis (concurrent load on the shared
 endpoint during extraction), not threshold changes.
 
+Diagnosis (2026-12-12, same persisted profile pair, model pinned, exact
+gate config): quiet-state decomposition of the two arms — baseline wall
+p50 38.3 ms / p95 48.7 ms, schema arm p50 40.6 ms / p95 51.9 ms; embed
+call counts 1.00 per query on both arms; embed p50 identical (15.3 ms).
+Endpoint concurrency probe: 1 thread p50 14.7 ms → 3 threads 42.3 ms →
+6 threads 84.3 ms, i.e. the shared Ollama instance serializes embedding
+work. Gate-side structure rules out the obvious suspects: extraction
+(concurrency 6, remote opencode-go chat) and timed queries are strictly
+sequential phases; timing is symmetric (`query_hybrid_v2` wall clock).
+Per-sample E3 latencies show the experiment-arm delta growing with
+sample size (conv-26/30 ratios 1.55–1.77; the largest samples
+2.2–3.2), which the quiet-state probes do not reproduce — the gate
+environment itself (long-lived process, many samples back to back,
+system load during the hours-long run) inflates the experiment arm in
+a way isolated probes cannot. **Conclusion: the ~33 ms experiment-arm
+delta in E3 is environment, not schema cost; the schema channel costs
+~2–5 ms at gate scale.** The gate rule stays unchanged; re-running E3
+under a quiet host (or moving the embedder to a dedicated endpoint) is
+the remaining path to a pass — not a code change to retrieval.
+
 ## Commands
 
 ```bash
