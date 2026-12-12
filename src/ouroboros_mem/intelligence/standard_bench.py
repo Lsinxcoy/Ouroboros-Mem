@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Iterable, Sequence
 
 from ..api import MemoryCore
-from .bench import compare, run
+from .bench import classify_failures, compare, hop_disagreement, run
 from .contracts import IngestTurn
 
 
@@ -385,6 +385,17 @@ def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
         baseline = run(baseline_core, baseline_cases, split=split, k=k)
         experiment = run(schema_core, cases, split=split, k=k, use_hybrid_v2=True,
                          use_schema=True, evidence_map=evidence_map)
+        # R1/R2 (spec §3.7): pure measurement, fail-open — never blocks bench.
+        try:
+            _cls = classify_failures(experiment.get("per_case") or [])
+            _hops = hop_disagreement(experiment.get("per_case") or [])
+            schema_core.record_effect(
+                "bench.failure_class", None,
+                execution_mode="benchmark", effect_status="recorded",
+                detail={"counts": _cls["counts"], "hops": _hops,
+                        "schema_variant": schema_variant})
+        except Exception:  # noqa: BLE001 — audit must not break the bench
+            pass
         gate = compare(baseline, experiment, n_boot=n_boot, seed=0)
         extractor_stats = None
         stats_after = stats_fn() if callable(stats_fn) else None

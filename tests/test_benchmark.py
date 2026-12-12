@@ -100,3 +100,60 @@ def test_report_contains_metrics(mem, src_ok):
     text = report(res)["markdown"]
     assert "recall_at_5" in text
     assert "NULL" in text
+
+
+def test_bench_per_case_records_gold_and_failure_class(mem, src_ok):
+    """R1: per-case failure classification is recorded in bench output."""
+    from ouroboros_mem.intelligence.bench import classify_failures
+    ids = _seed(mem, src_ok)
+    cases = [
+        # gold in store, query misses it -> ranking_miss
+        {"case_id": "miss", "query": "nomatchwordzzz",
+         "gold_evidence_ids": [ids[0]], "split": "heldout"},
+        # gold id not in store at all -> unreachable
+        {"case_id": "gone", "query": "alpha",
+         "gold_evidence_ids": ["M-0000000000-deadbeef"], "split": "heldout"},
+        # gold retrieved -> ok
+        {"case_id": "ok", "query": "alpha",
+         "gold_evidence_ids": [ids[0]], "split": "heldout"},
+    ]
+    res = run(mem, cases, split="heldout")
+    rows = {r["case_id"]: r for r in res["per_case"]}
+    # gold ids must be persisted (they were absent in old bench output)
+    assert rows["miss"]["gold_evidence_ids"] == [ids[0]]
+    assert rows["miss"]["failure_class"] == "ranking_miss"
+    assert rows["gone"]["failure_class"] == "unreachable"
+    assert rows["ok"]["failure_class"] == "ok"
+    # standalone classifier: pure, core-free
+    out = classify_failures(res["per_case"], existing_ids=set(ids))
+    assert out["counts"] == {"unreachable": 1, "ranking_miss": 1,
+                             "attribution_missing": 0, "ok": 1,
+                             "unlabeled": 0}
+
+
+def test_hop_disagreement_variance(mem):
+    """R2: per-hop hit rates and V[p]=p(1-p) disagreement."""
+    from ouroboros_mem.intelligence.bench import hop_disagreement
+    rows = [
+        {"case_id": "a", "hops": {"extract_hit": True, "link_hit": True,
+                                  "expand_hit": False, "final_hit": False}},
+        {"case_id": "b", "hops": {"extract_hit": True, "link_hit": False,
+                                  "expand_hit": False, "final_hit": False}},
+        {"case_id": "c", "hops": {"extract_hit": False, "link_hit": False,
+                                  "expand_hit": False, "final_hit": True}},
+        {"case_id": "d", "hops": {"extract_hit": True, "link_hit": True,
+                                  "expand_hit": True, "final_hit": True}},
+    ]
+    out = hop_disagreement(rows)
+    assert out["n"] == 4
+    assert out["rates"]["extract_hit"] == 0.75
+    assert out["rates"]["final_hit"] == 0.5
+    # V[p] = p(1-p): 0.5 -> 0.25 (max disagreement), 0.75 -> 0.1875
+    assert abs(out["variance"]["final_hit"] - 0.25) < 1e-12
+    assert abs(out["variance"]["extract_hit"] - 0.1875) < 1e-12
+    # highest-disagreement hop first (R4 input), deterministic tie by name
+    assert out["priority"][0] == "final_hit"
+    # empty input: zeros, never raises
+    empty = hop_disagreement([])
+    assert empty["n"] == 0 and empty["priority"] == []
+

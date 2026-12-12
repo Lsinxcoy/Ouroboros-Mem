@@ -88,12 +88,99 @@ def _case_metrics(hits: list[dict], gold: set[str], k: int, *,
             "evidence_ids": [sorted(e) for e in expanded]}
 
 
+def _failure_class(recall_at_5, gold: set[str], retrieved: set[str],
+                   existing_ids: set[str] | None) -> str:
+    """R1 three-column failure attribution (Search-RSI §3.2, spec §3.7).
+
+    ``unreachable``        — a gold id is absent from the store entirely;
+    ``ranking_miss``       — gold is in store but none of it was retrieved;
+    ``attribution_missing``— gold was retrieved but some gold remained
+                             unretrieved (partial recall without full
+                             attribution to retrieved ids).
+    ``ok``                 — full recall. ``unlabeled`` — no gold.
+    When ``existing_ids`` is None the store cannot be consulted, so any
+    miss is reported as ``ranking_miss`` (never silently ``unreachable``).
+    """
+    if not gold:
+        return "unlabeled"
+    if existing_ids is not None and any(g not in existing_ids for g in gold):
+        return "unreachable"
+    if not (gold & retrieved):
+        return "ranking_miss"
+    if recall_at_5 is not None and float(recall_at_5) < 1.0:
+        return "attribution_missing"
+    return "ok"
+
+
+def classify_failures(per_case: list[dict], *,
+                      existing_ids: set[str] | None = None) -> dict:
+    """R1 offline job: classify every bench per-case row (pure, no core).
+
+    Accepts rows produced by ``run()`` (which carry ``gold_evidence_ids``
+    and ``evidence_ids``) or legacy rows that only carry ``evidence_ids``
+    plus a caller-supplied gold mapping via ``existing_ids`` alone.
+    Returns counts plus per-case classes; never raises on missing fields.
+    """
+    counts = {"unreachable": 0, "ranking_miss": 0, "attribution_missing": 0,
+              "ok": 0, "unlabeled": 0}
+    classes: dict[str, str] = {}
+    for row in per_case or []:
+        gold = set(str(g) for g in (row.get("gold_evidence_ids") or []))
+        retrieved: set[str] = set()
+        for grp in row.get("evidence_ids") or []:
+            if isinstance(grp, (list, tuple, set)):
+                retrieved.update(str(x) for x in grp)
+            elif grp:
+                retrieved.add(str(grp))
+        cls = _failure_class(row.get("recall_at_5"), gold, retrieved,
+                             existing_ids)
+        counts[cls] = counts.get(cls, 0) + 1
+        if row.get("case_id") is not None:
+            classes[str(row["case_id"])] = cls
+    return {"counts": counts, "classes": classes}
+
+
+def hop_disagreement(per_case: list[dict]) -> dict:
+    """R2 per-hop disagreement (Search-RSI §4.1 Eq.4, spec §3.7).
+
+    Rows carry a ``hops`` mapping with booleans ``extract_hit``,
+    ``link_hit``, ``expand_hit``, ``final_hit`` (any subset; missing hops
+    count as not-applicable, excluded from that hop's rate). Returns per-hop
+    hit rates, ``V[p] = p(1-p)`` disagreement, and a priority order
+    (highest disagreement first, hop name tie-break) for R4. Pure function;
+    empty input returns zeros, never raises.
+    """
+    hops = ("extract_hit", "link_hit", "expand_hit", "final_hit")
+    hits = {h: 0 for h in hops}
+    seen = {h: 0 for h in hops}
+    for row in per_case or []:
+        row_hops = (row or {}).get("hops") or {}
+        for h in hops:
+            if h in row_hops:
+                seen[h] += 1
+                if row_hops.get(h):
+                    hits[h] += 1
+    rates = {h: (hits[h] / seen[h] if seen[h] else 0.0) for h in hops}
+    variance = {h: rates[h] * (1.0 - rates[h]) for h in hops}
+    # Only hops actually observed enter the priority order (empty input
+    # yields [], never the full hop list with zero variance).
+    priority = sorted((h for h in hops if seen[h]),
+                      key=lambda h: (-variance[h], h))
+    return {"n": len(per_case or []), "rates": rates,
+            "variance": variance, "priority": priority}
+
+
 def run(core, cases: list[dict], *, mode: str = "query",
         use_hybrid_v2: bool = False, split: str | None = None,
         k: int = 5, use_schema: bool = False,
         evidence_map: dict[str, list[str]] | None = None) -> dict:
     rows = [c for c in cases if split is None or str(c.get("split")) == str(split)]
     per_case, latencies = [], []
+    # R1: store membership snapshot taken once (never per-case in the loop).
+    try:
+        _existing_ids = set(core._store.item_ids())
+    except Exception:  # noqa: BLE001 — classification is best-effort
+        _existing_ids = None
     for case in rows:
         t0 = time.perf_counter()
         safe = bool(case.get("safe", False))
@@ -109,6 +196,14 @@ def run(core, cases: list[dict], *, mode: str = "query",
         latencies.append((time.perf_counter() - t0) * 1000.0)
         gold = set(case.get("gold_evidence_ids") or [])
         m = _case_metrics(hits, gold, k, evidence_map=evidence_map)
+        # R1: persist gold ids (absent from legacy output) so the offline
+        # classifier can run on saved results without the store.
+        retrieved: set[str] = set()
+        for grp in m.get("evidence_ids") or []:
+            retrieved.update(str(x) for x in grp)
+        m["gold_evidence_ids"] = sorted(gold)
+        m["failure_class"] = _failure_class(m.get("recall_at_5"), gold,
+                                          retrieved, _existing_ids)
         m.update({"case_id": case["case_id"], "n_hits": len(hits),
                   "latency_ms": round(latencies[-1], 3),
                   "context_chars": sum(len(h["item"].get("content") or "")
