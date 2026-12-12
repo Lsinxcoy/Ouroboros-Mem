@@ -133,9 +133,16 @@ class OuroborosMemoryProvider:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._embedder = (self._build_embedder(config)
                           if self._use_hybrid_v2 else None)
+        # S1/S2 槽位（生产 config key：memory.ouroboros.*）。只传显式开启的，
+        # 未配置时 core 走默认关（旧行为逐字不变）。
+        self._slot_config = {}
+        for _key in ("write_admission_enabled", "utility_in_ranking"):
+            if _as_bool(_cfg(config, _key, "", False)):
+                self._slot_config[_key] = True
         self._core = MemoryCore(
             str(self._db_path), embedder=self._embedder,
-            config={"intelligence_enabled": bool(self._use_hybrid_v2)},
+            config={"intelligence_enabled": bool(self._use_hybrid_v2),
+                    **self._slot_config},
         )
         self._primary = str(kwargs.get("agent_context") or "primary") == "primary"
         self._user_char_limit = int(
