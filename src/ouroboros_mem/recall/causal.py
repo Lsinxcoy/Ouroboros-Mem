@@ -22,7 +22,8 @@ class CausalRecall:
         has_fts = ensure_fts(core._store)
         wide = max(int(req.k) * 3, 24)
         bigram = core.query(req.q, k=wide, filters=req.filters,
-                            track=False, review_budget=0) \
+                            track=False, review_budget=0,
+                            event_id=req.extras.get("event_id")) \
             if str(req.q or "").strip() else []
         lexical = fts_search(core._store, req.q, k=wide) if has_fts else []
         seeds = []

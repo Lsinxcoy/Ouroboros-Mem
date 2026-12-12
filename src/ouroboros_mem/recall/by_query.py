@@ -16,8 +16,11 @@ class ByQuery:
     def run(self, core, req) -> RecallResult:
         has_fts = ensure_fts(core._store)
         wide = max(int(req.k) * 4, 32)
+        # W4 治本 (spec §11): 透传外层 event_id 使 consume 审计 query_id
+        # 与 recall() 台账 recall_id 同 id。
         bigram = core.query(req.q, k=wide, filters=req.filters,
-                            track=False, review_budget=0)
+                            track=False, review_budget=0,
+                            event_id=req.extras.get("event_id"))
         lexical = fts_search(core._store, req.q, k=wide) \
             if has_fts else _bm25_search(core._store, req.q, k=wide)
         global_res = GlobalRecall().run(core, req)

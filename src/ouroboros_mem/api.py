@@ -2450,6 +2450,12 @@ class MemoryCore:
         )
         try:
             # E0-1: nested query calls must not write one event per strategy.
+            # W4 治本 (spec §11): qid 在此生成并注入 req.extras，策略内部
+            # query() 经 extras 白名单透传 event_id，使台账 recall_id 与
+            # consume 审计 query_id 同 id（此前双 qid 导致回填永远查不到）。
+            _now0 = self._clock()
+            _outer_qid = f"Q-{int(_now0)}-{uuid.uuid4().hex[:6]}"
+            req.extras["event_id"] = _outer_qid
             with suppress_events():
                 strategy = get_strategy(canonical)
                 res = strategy.run(self, req)
@@ -2461,7 +2467,7 @@ class MemoryCore:
                        "scope", "unit", "fusion", "negative_only",
                        "relevance_mode", "auto_plan", "max_tokens", "rerank",
                        "share", "return_meta", "trace", "trace_meta",
-                       "diversity", "diversity_top_n"}
+                       "diversity", "diversity_top_n", "event_id"}
             qkw = {key: val for key, val in extras.items() if key in allowed}
             if req.filters is not None:
                 qkw["filters"] = req.filters
@@ -2481,7 +2487,8 @@ class MemoryCore:
         res.meta.setdefault("mode", canonical)
         res.meta.setdefault("degraded", False)
         now = self._clock()
-        qid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
+        # W4 治本: 复用策略调用前生成的 _outer_qid（异常路径也已生成）。
+        qid = locals().get("_outer_qid") or f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
         ids = [h.get("item", {}).get("id") for h in res.hits
                if isinstance(h, dict) and h.get("item")]
         scores = [round(float(h.get("score", 0.0)), 6) for h in res.hits
@@ -2529,6 +2536,7 @@ class MemoryCore:
               diversity_top_n: int = 32,
               record_event: bool = True,
               event_mode: str | None = None,
+              event_id: str | None = None,
               order: str = "score"):
         """`track=False` = **只读查询**：不写 last_access / access_count / 复核队列。
 
@@ -2785,7 +2793,10 @@ class MemoryCore:
                 h["gravity"] = gravity(it, now, ret)
             out.sort(key=lambda h: (-float(h.get("gravity") or 0.0),
                                     h["item"]["id"]))
-        qid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
+        # W4 治本 (spec §11): event_id 透传时复用外层 id（recall() 的台账 id），
+        # 使 consume 审计与 recall_events 同 id——此前双 qid 导致
+        # record_utility 的 consumed_ids 校验永远查不到（生产库零对齐实测）。
+        qid = str(event_id) if event_id else f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
         # E0-1: one event per user-level query. Measurement failure must not
         # break retrieval.
         if (record_event and bool(self._slot("recall_events", True))

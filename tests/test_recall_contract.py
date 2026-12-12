@@ -33,17 +33,28 @@ def test_unknown_mode_raises(tmp_path):
 def test_default_mode_by_query_when_q(tmp_path, monkeypatch):
     mem = MemoryCore(str(tmp_path / "r2.db"))
     registry.register(_Echo)
-    res = mem.recall("hello")
+    try:
+        res = mem.recall("hello")
+        assert res.meta["mode"] == "by_query"
+        assert res.meta["strategy"] == "echo"
+    finally:
+        # 还原真策略：registry 是进程级单例，桩会污染同进程其它文件
+        from ouroboros_mem.recall.by_query import ByQuery
+        registry.register(ByQuery)
     assert res.meta["mode"] == "by_query"
-    assert res.meta["strategy"] == "echo"
 
 
 def test_default_mode_global_when_empty_q(tmp_path, monkeypatch):
     mem = MemoryCore(str(tmp_path / "r3.db"))
     registry.register(_GlobalEcho)
-    res = mem.recall("")
+    try:
+        res = mem.recall("")
+        assert res.meta["mode"] == "global"
+        assert res.meta["strategy"] == "global-echo"
+    finally:
+        from ouroboros_mem.recall.global_recall import GlobalRecall
+        registry.register(GlobalRecall)
     assert res.meta["mode"] == "global"
-    assert res.meta["strategy"] == "global-echo"
 
 
 def test_strategy_exception_falls_back_to_query(tmp_path):
@@ -56,9 +67,13 @@ def test_strategy_exception_falls_back_to_query(tmp_path):
             raise RuntimeError("boom")
 
     registry.register(_Boom)
-    res = mem.recall("fallback", mode="global")
-    assert res.meta["degraded"] is True
-    assert any(h["item"]["content"] == "fallback query content" for h in res.hits)
+    try:
+        res = mem.recall("fallback", mode="global")
+        assert res.meta["degraded"] is True
+        assert any(h["item"]["content"] == "fallback query content" for h in res.hits)
+    finally:
+        from ouroboros_mem.recall.global_recall import GlobalRecall
+        registry.register(GlobalRecall)
 
 
 def test_aliases_map_mother_names():
