@@ -1,4 +1,10 @@
-"""FourNetwork：按 experience/semantic/procedural/episodic 分层召回。"""
+"""FourNetwork：按 taxonomy.NETWORKS 分类轴（experience/semantic/procedural/episodic）分层视图。
+
+F9 视图语义钉死：四值是 ``taxonomy.NETWORKS`` 分类轴，不是 CoALA 的
+working/episodic/semantic/procedural 四记忆模块（2309.02427 §4.1）——本实现无 working
+视图、无 query 相关性（meta.view_only=True、activation.query_ignored=True），
+禁止拿 recall@5 与 by_query 竞速评价，禁止在文档中称其为四模块实现。
+"""
 from __future__ import annotations
 
 from dataclasses import replace
