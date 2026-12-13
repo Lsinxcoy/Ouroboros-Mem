@@ -24,8 +24,9 @@ def test_thread_local_off_keeps_single_connection(tmp_path):
 
 
 def test_thread_local_on_parallel_reads_clean(tmp_path):
-    m = MemoryCore(str(tmp_path / "w1b.db"))
-    m._config.update({"store_thread_local": True})
+    # 槽位须构造时传入（MemoryCore.__init__ 绑定到 Store；构造后改 _config 不回写）
+    m = MemoryCore(str(tmp_path / "w1b.db"),
+                   config={"store_thread_local": True})
     _seed(m)
     serial = {h["item"]["id"] for h in m.query("部署窗口", k=8, track=False)}
     errors, results = [], []
@@ -54,8 +55,8 @@ def test_thread_local_on_parallel_reads_clean(tmp_path):
 
 
 def test_parallel_fetch_on_matches_serial(tmp_path):
-    m = MemoryCore(str(tmp_path / "w1c.db"))
-    m._config.update({"store_thread_local": True})
+    m = MemoryCore(str(tmp_path / "w1c.db"),
+                   config={"store_thread_local": True})
     _seed(m)
     a = m.query_expanded("部署窗口", k=8)
     b = m.query_expanded("部署窗口", k=8, parallel_fetch=True)

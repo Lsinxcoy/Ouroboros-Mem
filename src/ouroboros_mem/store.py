@@ -58,9 +58,8 @@ class Store:
             return self._main_conn
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            # isolation_level=None：纯手动事务，与 transaction() 的显式
-            # BEGIN IMMEDIATE 配套；默认隔离下隐式开事务会与显式 BEGIN 撞车
-            # （实测 "cannot start a transaction within a transaction"）。
+            # 子连接用 autocommit（isolation_level=None）：SELECT 不开惰性事务，
+            # 与本层显式 BEGIN/INSERT 不撞；取用前清残留兜底建连 PRAGMA 的事务。
             conn = sqlite3.connect(self.db_path, check_same_thread=False,
                                    isolation_level=None)
             conn.row_factory = sqlite3.Row
@@ -69,6 +68,15 @@ class Store:
             self._local.conn = conn
             with self._conns_lock:
                 self._all_conns.append(conn)
+        # 防御：读路径返回的连接若残留未提交事务（前次 SELECT 的惰性事务
+        # 在默认隔离下不自动退出，实测 pre-in-txn 每轮命中），下一次显式
+        # BEGIN/INSERT 会撞 "cannot start a transaction within a transaction"
+        # （实测栈 query→store.log）。取用前清干净；建连与复用两路同口径。
+        try:
+            if conn.in_transaction:
+                conn.commit()
+        except Exception:  # noqa: BLE001
+            pass
         return conn
 
     @_conn.setter
