@@ -139,7 +139,8 @@ class OuroborosMemoryProvider:
         self._slot_config = {}
         for _key in ("write_admission_enabled", "utility_in_ranking",
                      "recall_auto_context", "reflect_plan_loop",
-                     "reflect_network_enabled", "plan_enabled"):
+                     "reflect_network_enabled", "plan_enabled",
+                     "ws_touch_on_turn"):
             if _as_bool(_cfg(config, _key, "", False)):
                 self._slot_config[_key] = True
         self._core = MemoryCore(
@@ -538,6 +539,17 @@ class OuroborosMemoryProvider:
             except Exception:  # noqa: BLE001 — measurement must not break turns
                 pass
             self._pending_utility = None
+        # S2 working_state 触碰（槽 ws_touch_on_turn 默认关）：每回合建行/更新时间戳，
+        # 不写 goal（goal 只由 R2 计划写）、state 合并不覆盖（update 的 state 是整替）。
+        # fail-open：异常只跳过本轮触碰，不阻断写回合。
+        if session and getattr(self, "_slot_config", {}).get("ws_touch_on_turn"):
+            try:
+                _ws0 = core.get_working_state(session) or {}
+                _st0 = dict(_ws0.get("state") or {})
+                _st0["last_turn_at"] = core._clock()
+                core.update_working_state(session, state=_st0)
+            except Exception:  # noqa: BLE001 — touch must not break turns
+                pass
         # R3 反思规划闭环尾巴（槽 reflect_plan_loop 默认关，关时逐字不变）：
         # 开槽时在回合写入后做 reflect+plan（core 侧槽再gate、冷却在本层）。
         # fail-open：任何异常只跳过本轮闭环，不阻断写回合。
