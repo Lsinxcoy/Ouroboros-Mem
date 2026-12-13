@@ -220,6 +220,22 @@ class MemoryCore:
         self._jobs = JobQueue(self._store, clock=self._clock)
 
     # ---------------------------------------------------------------- 槽位
+    def _long_query(self, q: str) -> bool:
+        """S1: 自动路由 iterative 档的中英混排长查询判定。
+
+        槽 `iterative_long_min`（阈值，默认 8）开启时按
+        「英文词数 + 中文 2-gram 数」计数（与 `reflection_loop._tokens` 同口径）；
+        槽关/未设时逐字现行 `len(q.split()) >= 8`（中文无空格查询恒不触发）。
+        """
+        min_units = self._slot("iterative_long_min", None)
+        if not min_units:
+            return len(str(q or "").split()) >= 8
+        import re as _re
+        words = _re.findall(r"[A-Za-z][\w-]*", str(q or ""))
+        cjk = _re.findall(r"[一-鿿]+", str(q or ""))
+        units = len(words) + sum(max(1, len(r) - 1) for r in cjk)
+        return units >= int(min_units)
+
     def _slot(self, key: str, default):
         """读一个配置槽位并登记 —— 没被读过 = 假配置。"""
         self._slots_read.add(key)
@@ -2751,7 +2767,7 @@ class MemoryCore:
                 mode = "goal_directed"
             elif kwargs.get("session") and kwargs.get("working_state") is not None:
                 mode = "state_grounded"
-            elif len(_q.split()) >= 8:
+            elif self._long_query(_q):
                 mode = "iterative"
             else:
                 mode = "by_query"
