@@ -388,11 +388,37 @@ class OuroborosMemoryProvider:
         core = getattr(self, "_core", None)
         q = str(query or "").strip()
         started = time.perf_counter()
-        if core is None or not q:
+        if core is None:
             self._last_recall_count = None
             self._record(
-                "prefetch", status="skipped",
-                reason="no_core" if core is None else "empty_query",
+                "prefetch", status="skipped", reason="no_core",
+                hits=0, injected_chars=0,
+                latency_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+            return ""
+        if not q:
+            # G3: 纯空/空白查询走 global 视图位（会话开场视图，显式分支）；
+            # 非空查询路径逐字不变。global 无命中/异常时 fail-open 返回空串。
+            try:
+                _vres = core.recall("", k=5, mode="global")
+                _vh = list(getattr(_vres, "hits", []) or [])
+                _lines = []
+                for _h in _vh:
+                    _it = _h.get("item") or {}
+                    _c = str(_it.get("content") or "").strip().replace("\n", " ")[:500]
+                    if _c:
+                        _lines.append(f"[{_it.get('id')}|{_h.get('score')}] {_c}")
+                if _lines:
+                    self._record(
+                        "prefetch", status="hit", mode="global",
+                        hits=len(_vh), injected_chars=len("\n".join(_lines)),
+                        latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                    )
+                    return "\n".join(_lines)
+            except Exception:
+                pass
+            self._record(
+                "prefetch", status="skipped", reason="empty_query",
                 hits=0, injected_chars=0,
                 latency_ms=round((time.perf_counter() - started) * 1000, 2),
             )
