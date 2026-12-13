@@ -362,6 +362,23 @@ class MemoryCore:
                     st["downgraded_from"] = "procedural"
                     st["skill_kind"] = "factual"
                     st["admission_missing"] = missing
+        # W5: annotate 字段供给（槽 annotate_fields 默认关，关时逐字不变）。
+        # gist=首句截取（确定性）；evidence 四元组按 2605.00073 判据 6/7/8——
+        # regime/strength 是最常缺字段、strength 是序数只存不用（不参与加权平均）。
+        if bool(self._slot("annotate_fields", False)):
+            _first = str(content or "").split("。")[0].strip()
+            st.setdefault("gist", (_first or str(content or ""))[:120])
+            from .rules import authority_of as _authority_of
+            _auth = _authority_of(str(source.get("type") or ""),
+                                  float(source.get("trust") or 0.5))
+            _strength = {"direct": 3, "tool": 2, "inferred": 1}.get(_auth, 0)
+            st.setdefault("evidence", {
+                "task": kind, "regime": str(source.get("session") or
+                                             source.get("ref") or "default"),
+                "strength": _strength, "timestamp": now})
+            _refs = [r for r in (source.get("ref"), source.get("session")) if r]
+            if _refs:
+                st.setdefault("evidence_refs", [str(x) for x in _refs])
         tax = resolve_taxonomy(
             kind, content, st,
             node_type=node_type, memory_type=memory_type,
@@ -626,6 +643,9 @@ class MemoryCore:
         # 实测在 10k 规模上真的撞了 `UNIQUE constraint failed: items.id`。
         # 提到 8 位（32 bit）后同规模碰撞概率降到 0.01% 以下。
         item_id = f"M-{int(now)}-{uuid.uuid4().hex[:8]}"
+        # W5 回填：evidence_ids 在 id 生成后才知，insert 前并入同一 st dict。
+        if bool(self._slot("annotate_fields", False)):
+            st.setdefault("evidence_ids", [item_id])
         neg_flag = 1 if conflicted else (1 if (slot_val and polarity_val == -1) else 0)
         if st:
             self._structured_present = True
