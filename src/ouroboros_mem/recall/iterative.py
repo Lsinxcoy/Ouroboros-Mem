@@ -1,4 +1,9 @@
-"""Iterative 召回：基于首轮种子做确定性的 term expansion。"""
+"""Iterative 召回：基于首轮种子做确定性的 term expansion。
+
+F5：CorpusStats 走 core 指纹缓存（与 query_expanded 同口径的
+``_corpus_fingerprint(now)`` + ``_stats_cache``，写入即失效、求值时刻入 key 防历史查询串台）；
+多 term 命中 round-robin interleave（单 term 内序不变，防热点词整段吞候选）。
+"""
 from __future__ import annotations
 
 from ..bm25 import CorpusStats
@@ -26,9 +31,27 @@ class IterativeRecall:
         for _ in range(max(1, rounds)):
             if len(out) >= budget:
                 break
-            rows = core._store.all_items(include_metric=False,
-                                         exclude_archived=True)
-            stats = CorpusStats([r["content"] for r in rows])
+            # F5: 指纹缓存命中则复用 CorpusStats（与 query_expanded 同口径）；
+            # 探针求值时刻 now 入 key，历史 as_of 查询自动绕过缓存。
+            _now = req.as_of if req.as_of is not None else core._clock()
+            stats = None
+            _fp = None
+            try:
+                _fp = core._corpus_fingerprint(_now)
+                cached = getattr(core, "_stats_cache", None)
+                if cached is not None and cached[0] == _fp:
+                    stats = cached[1]
+            except Exception:
+                stats = None
+            if stats is None:
+                rows = core._store.all_items(include_metric=False,
+                                             exclude_archived=True)
+                stats = CorpusStats([r["content"] for r in rows])
+                if _fp is not None:
+                    try:
+                        core._stats_cache = (_fp, stats)
+                    except Exception:
+                        pass
             seeds = [h["item"]["content"] for h in out[:3]]
             terms = expand_terms(req.q, seeds, stats, limit=3,
                                  max_df_ratio=1.0)
@@ -38,24 +61,35 @@ class IterativeRecall:
             terms_all.extend(terms)
             has_fts = ensure_fts(core._store)
             added = 0
+            # F5: 多 term 命中轮询 interleave（单 term 内序不变），达预算即停。
+            per_term: list[list[dict]] = []
             for term in terms:
                 hits = fts_search(core._store, term, k=max(8, int(req.k))) \
                     if has_fts else _bm25_search(core._store, term, k=max(8, int(req.k)))
-                for h in hits:
-                    iid = h["item"]["id"]
-                    if iid in ids:
-                        continue
-                    ids.add(iid)
-                    h = dict(h)
-                    h["breakdown"] = dict(h.get("breakdown") or {})
-                    h["breakdown"]["iterative"] = True
-                    h["breakdown"]["expanded_term"] = term
-                    out.append(h)
-                    added += 1
+                per_term.append(hits)
+            cursors = [0] * len(per_term)
+            progress = True
+            while progress and len(out) < budget:
+                progress = False
+                for ti, term in enumerate(terms):
                     if len(out) >= budget:
                         break
-                if len(out) >= budget:
-                    break
+                    lst = per_term[ti]
+                    while cursors[ti] < len(lst):
+                        h = lst[cursors[ti]]
+                        cursors[ti] += 1
+                        iid = h["item"]["id"]
+                        if iid in ids:
+                            continue
+                        ids.add(iid)
+                        h = dict(h)
+                        h["breakdown"] = dict(h.get("breakdown") or {})
+                        h["breakdown"]["iterative"] = True
+                        h["breakdown"]["expanded_term"] = term
+                        out.append(h)
+                        added += 1
+                        progress = True
+                        break
             used_rounds += 1
             if not added:
                 break
