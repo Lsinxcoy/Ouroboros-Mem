@@ -628,3 +628,29 @@ Diagnosis stands: schema channel cost is small (preflight ratio 1.12x);
 full-gate ratio is dominated by endpoint contention during the timed window
 (extraction concurrency=6 squeezes the shared embed endpoint). Root-cause
 hunt continues; no threshold change, no extra rounds.
+
+## Recall repair probe (2026-12-13, gray2)
+
+> 定位：机制探针，非判门。2 个 LoCoMo 样本、302 labeled cases、临时库 840 items、无 schema_links；
+> 数字只证明“标记生效 + 候选增益方向”，不可与预注册门数值混比。schema flags 与 ivf_nprobe 维持关停。
+
+| mode | recall@5 | recall@32 | base_outside_gain | p50 (ms) | degraded_n |
+|---|---:|---:|---:|---:|---:|
+| adaptive | 0.2718 | 0.4781 | 4 | 84.7 | 234 |
+| beam | 0.3140 | 0.4781 | 21 | 85.2 | 0 |
+| by_query | 0.2850 | 0.4781 | 4 | 84.5 | 0 |
+| causal | 0.1244 | 0.3522 | 1 | 59.3 | 302 |
+| confident | 0.2850 | 0.4781 | 4 | 86.7 | 0 |
+| decay | 0.2850 | 0.4781 | 4 | 86.4 | 0 |
+| diverse | 0.2884 | 0.4781 | 25 | 141.4 | 0 |
+| evidence | 0.2850 | 0.4781 | 4 | 84.1 | 302 |
+| four_network (view) | 0.0044 | 0.0342 | 1 | 113.8 | 0 |
+| generative | 0.2850 | 0.4781 | 4 | 87.5 | 302 |
+| global (view) | 0.0033 | 0.0585 | 1 | 29.8 | 0 |
+| goal_directed | 0.2850 | 0.4781 | 4 | 85.3 | 302 |
+| hela | 0.1244 | 0.3522 | 1 | 59.5 | 302 |
+| iterative | 0.2850 | 0.4781 | 4 | 86.0 | 302 |
+| memory_v2 | 0.2850 | 0.4781 | 4 | 84.5 | 302 |
+| state_grounded | 0.2850 | 0.4781 | 4 | 85.5 | 302 |
+
+读法：① `beam`（outside_gain=21）与 `diverse`（25）相对 by_query 有真实候选外增益，recall@5 同步更高；② `causal/hela` 在无图边库上 302/302 degraded，是 F1/F2 标记生效的证据，不是回归；③ `iterative` p50 由 164.9ms 降至 86.0ms（指纹缓存），但 degraded=302 表示该样本上没有新增候选；④ `global/four_network` 为视图行，退出 recall 竞速。
