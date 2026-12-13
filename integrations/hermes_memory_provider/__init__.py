@@ -135,8 +135,10 @@ class OuroborosMemoryProvider:
                           if self._use_hybrid_v2 else None)
         # S1/S2 槽位（生产 config key：memory.ouroboros.*）。只传显式开启的，
         # 未配置时 core 走默认关（旧行为逐字不变）。
+        # F8 recall_auto_context 同样只透传显式真值（开 config 不传参=没开的历史坑）。
         self._slot_config = {}
-        for _key in ("write_admission_enabled", "utility_in_ranking"):
+        for _key in ("write_admission_enabled", "utility_in_ranking",
+                     "recall_auto_context"):
             if _as_bool(_cfg(config, _key, "", False)):
                 self._slot_config[_key] = True
         self._core = MemoryCore(
@@ -307,12 +309,25 @@ class OuroborosMemoryProvider:
         args = dict(args or {})
         try:
             if tool_name == "ouro_memory_recall":
-                result = core.recall(
-                    str(args.get("q") or ""),
-                    k=int(args.get("k") or 5),
-                    mode=str(args.get("mode") or "by_query"),
-                    scope=args.get("scope"),
-                )
+                # F8: 开槽时透传调用方给的 goal/session/working_state 并允许 mode=None 自动路由；
+                # 关槽保持 mode 默认 by_query 逐字现行（args 不含 mode 时）。
+                _kw: dict = {"scope": args.get("scope")}
+                if getattr(self, "_slot_config", {}).get("recall_auto_context"):
+                    for _k in ("goal", "session", "working_state"):
+                        if args.get(_k):
+                            _kw[_k] = args.get(_k)
+                    _mode = args.get("mode")  # None 时走 core 自动路由
+                    result = core.recall(
+                        str(args.get("q") or ""),
+                        k=int(args.get("k") or 5),
+                        mode=_mode, **_kw)
+                else:
+                    result = core.recall(
+                        str(args.get("q") or ""),
+                        k=int(args.get("k") or 5),
+                        mode=str(args.get("mode") or "by_query"),
+                        scope=args.get("scope"),
+                    )
                 return json.dumps(
                     {"hits": result.hits, "meta": result.meta},
                     ensure_ascii=False, default=str,
@@ -404,7 +419,25 @@ class OuroborosMemoryProvider:
                 hits = list(result.get("hits") or [])
                 recall_id = result.get("recall_id")
             else:
-                result = core.recall(q, k=5, mode="by_query")
+                # F8: recall_auto_context 开槽时读当前 working_state 并走自动路由
+                # （mode=None + goal/session/working_state 透传）；关槽逐字现行硬编码。
+                _ctx_kw: dict = {}
+                if getattr(self, "_slot_config", {}).get("recall_auto_context"):
+                    _sess = str(session_id or getattr(self, "_session_id", "") or "")
+                    _ws = None
+                    try:
+                        from ouroboros_mem.working_state import get as _ws_get
+                        _ws = _ws_get(core, _sess) if _sess else None
+                    except Exception:
+                        _ws = None
+                    _ctx_kw = {"mode": None, "session": _sess}
+                    if _ws:
+                        _ctx_kw["working_state"] = _ws
+                        if _ws.get("goal"):
+                            _ctx_kw["goal"] = _ws["goal"]
+                    result = core.recall(q, k=5, **_ctx_kw)
+                else:
+                    result = core.recall(q, k=5, mode="by_query")
                 hits = list(result.hits or [])
                 recall_id = (result.meta or {}).get("recall_id")
             if recall_id:
