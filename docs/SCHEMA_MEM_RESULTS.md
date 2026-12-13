@@ -654,3 +654,21 @@ hunt continues; no threshold change, no extra rounds.
 | state_grounded | 0.2850 | 0.4781 | 4 | 85.5 | 302 |
 
 读法：① `beam`（outside_gain=21）与 `diverse`（25）相对 by_query 有真实候选外增益，recall@5 同步更高；② `causal/hela` 在无图边库上 302/302 degraded，是 F1/F2 标记生效的证据，不是回归；③ `iterative` p50 由 164.9ms 降至 86.0ms（指纹缓存），但 degraded=302 表示该样本上没有新增候选；④ `global/four_network` 为视图行，退出 recall 竞速。
+
+## View-layer repair (2026-12-13, G/N)
+
+> 定位：把 global/four_network 从“同级策略表”纠回视图层。算法本体未动（全局五路 RRF / 四系 Global+RRF 逐字保留）。
+> 修复面：契约标记、调用面、写入面。全部新增行为默认关或 fail-open；预注册门阈值与 schema flags 不变。
+
+| 项 | 内容 | 判据 |
+|---|---|---|
+| G1 | `global` meta 补 `view_only=True` + `activation.routes`，与 four_network 对齐 | `test_recall_view_contract` 绿 |
+| G2 | tier 双轨契约钉住（`items.tier` ∈ {long,short,archived}，区别于 `memory_tier`） | 契约测试绿 |
+| G3 | provider `prefetch` 空/空白查询显式走 global 视图位；非空路径逐字不变 | `test_provider_global_view` 绿 |
+| N1 | `library_health` 周报增 `four_network_counts` 四系只读计数（轻量消费面） | 子进程周报含四系键 |
+| N2 | 强 experience 信号词（经历/亲历等）在写入时优先落 experience 系，procedure 短路保留 | `test_network_tagging` 绿 |
+| N3 | 自动路由永不选 four_network 回归测试钉死（源码断言 + 四档行为断言） | 绿 |
+
+生产分布复核（修复时点）：`recall_events` by_query 203 / hybrid_v2 19；network 分布 episodic 283 / experience 11 / procedural 66 / semantic 80（N2 后新写入 experience 占比预期上升，存量不回填）。
+
+未做（单独立项见后续讨论）：reflect/plan/execute 正统闭环（SYNTHEX `act_reflect_mixin.py:2447` B7 G01 已有消费端，本仓无）；`NETWORKS.experience` 是否更名 `working` 对齐 CoALA（涉 taxonomy 全量迁移）。
