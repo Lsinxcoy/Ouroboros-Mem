@@ -182,6 +182,9 @@ class MemoryCore:
         self._schema_updater = None
         self._slots_read: set[str] = set()
         self._store = Store(db_path)
+        # W1: 每线程连接开关（槽 store_thread_local 默认关，关时单连接逐字现行）。
+        self._store._thread_local_on = bool(
+            self._slot("store_thread_local", False))
         # 效用统计的内存缓存：`query` 是最热路径，每次读 JSON + 每次写 JSON
         # 会把 P95 拖到让副指标门失灵（实测：加 20ms 的退化 patch 被判 ALL PASS）。
         # ⇒ 读按 mtime 缓存，写按次数节流；`record_utility` 仍立即落盘。
@@ -3644,14 +3647,20 @@ class MemoryCore:
                                  max_df_ratio=max_df_ratio, seed_scores=seed_scores)
             seen = {str((h.get("item") or {}).get("id")) for h in base}
             per_term: list[list[dict]] = []
-            # Slice B (D3): parallel fetch deliberately NOT enabled. The
-            # thread probe (test_parallel_fetch_matches_serial) measured
-            # sqlite3 contention errors on the shared single connection
-            # under a barrier start; per-thread connections are a store
-            # redesign, out of scope here. `parallel_fetch` is accepted
-            # and ignored (reserved surface), order stays serial.
-            for term in terms:
-                per_term.append(self.query(term, k=max(k, 32), track=False, **args))
+            # Slice B (D3) → W1: 真并行解封。条件=参数/槽开 且 store_thread_local 开
+            # （每线程一连接，官方正统解）；任一不满足逐字现行串行、顺序不变。
+            _want_par = (bool(parallel_fetch) if parallel_fetch is not None
+                         else bool(self._slot("parallel_fetch_enabled", False)))
+            if _want_par and bool(getattr(self._store, "_thread_local_on", False)) \
+                    and len(terms) > 1:
+                _pool = ThreadPoolExecutor(max_workers=min(8, len(terms)))
+                per_term = list(_pool.map(
+                    lambda t: self.query(t, k=max(k, 32), track=False, **args),
+                    terms))
+                _pool.shutdown(wait=True)
+            else:
+                for term in terms:
+                    per_term.append(self.query(term, k=max(k, 32), track=False, **args))
             # R7: round-robin interleave across per-term lists (sag2.py:732-753).
             extra: list[dict] = []
             depth = max((len(lst) for lst in per_term), default=0)

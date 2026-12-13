@@ -2,6 +2,7 @@
 import json
 import hashlib
 import sqlite3
+import threading
 from contextlib import contextmanager
 
 from .schema import DDL
@@ -17,14 +18,20 @@ EDGE_W_CAP = 4.0        # P8: R-15（固定点 η/λ=4.0，上限同它）
 class Store:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._txn_depth = 0
+        # W1: 每线程连接（槽 store_thread_local，MemoryCore 构造后经 bind 配置）。
+        # 默认关时 _conn property 返回主单连接（现行逐字）；开后按线程懒建连接，
+        # DDL 全 IF NOT EXISTS 故子线程连上即可用；_txn_depth 同步线程本地。
+        self._local = threading.local()
+        self._all_conns: list = []
+        self._conns_lock = threading.Lock()
+        self._thread_local_on: bool = False  # MemoryCore 构造时按槽位绑定
+        self._main_conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._main_conn.row_factory = sqlite3.Row
         # Hermes provider 与 MCP 可能在不同线程/进程读同一库；WAL 让读不阻塞写，
         # busy_timeout 把短时锁等待交给 SQLite，而不是让调用方立刻收到 database is locked。
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
-        self._conn.executescript(DDL)
+        self._main_conn.execute("PRAGMA journal_mode=WAL")
+        self._main_conn.execute("PRAGMA busy_timeout=5000")
+        self._main_conn.executescript(DDL)
         self._commit()
         self._ensure_columns()
         # 强制托管（P1 §7 L1「任何核心绕过 memory.write 直接写库 → 断言越权被拒」）：
@@ -43,11 +50,52 @@ class Store:
             raise RuntimeError("writer token 已绑定，不能重新绑定")
         self._writer_token = token
 
+    # ---------------------------------------------------------------- 连接面
+    @property
+    def _conn(self):  # type: ignore[override]
+        """当前线程连接。槽关=主单连接（现行）；开槽=本线程懒建连接。"""
+        if not getattr(self, "_thread_local_on", False):
+            return self._main_conn
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            # isolation_level=None：纯手动事务，与 transaction() 的显式
+            # BEGIN IMMEDIATE 配套；默认隔离下隐式开事务会与显式 BEGIN 撞车
+            # （实测 "cannot start a transaction within a transaction"）。
+            conn = sqlite3.connect(self.db_path, check_same_thread=False,
+                                   isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            self._local.conn = conn
+            with self._conns_lock:
+                self._all_conns.append(conn)
+        return conn
+
+    @_conn.setter
+    def _conn(self, value) -> None:  # 兼容外部直接赋值（极少）
+        self._main_conn = value
+
+    @property
+    def _txn_depth(self) -> int:  # type: ignore[override]
+        return int(getattr(self._local, "txn_depth", 0))
+
+    @_txn_depth.setter
+    def _txn_depth(self, value: int) -> None:
+        self._local.txn_depth = int(value)
+
     def close(self) -> None:
-        """关闭连接；重复调用是 no-op。"""
+        """关闭全部连接；重复调用是 no-op。"""
         if getattr(self, "_closed", False):
             return
-        self._conn.close()
+        for c in list(getattr(self, "_all_conns", [])):
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self._main_conn.close()
+        except Exception:  # noqa: BLE001
+            pass
         self._closed = True
 
     def _commit(self) -> None:
