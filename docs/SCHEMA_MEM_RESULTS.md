@@ -730,3 +730,25 @@ execute 证据条的 `structured.goal` 缺失（只在 `plan_goal` 键下）→ 
 - 污染清理：`working_state` 出现测试夹具行 `sess-s2c`（S2/S3 探针期写入生产库，23:00:17）——已以可写连接删除，回 0 行。教训：探针临时库路径须逐次核对落盘位置，不可在生产库上跑探针脚本。
 - 行为面（重启后首查）：台账 246（by_query 221/hybrid_v2 25）、helpful 27 仍涨；requested_mode 全 by_query——prefetch 开槽分支（mode=None+session 透传）代码正确（已核已安装副本 :449-462），普通查询无 goal/ws 时落 by_query 兜底是预期；goal/state/iterative 分流须等真实回合触发（S2 建行、R3 冷却 3600s 后首次 reflect+plan、真实长查询）。
 - 待验三项（下一轮对话后复查）：①working_state 出现真实 session 行（S2 触碰生效）；②reflective 条开始产出（R3 尾巴触发）；③长查询走 iterative。
+
+### 全面修复 W1–W7（2026-12-14 凌晨，spec `2026-12-13-comprehensive-fix-plan.md`）
+
+问题总账 13 条（`docs/PROBLEMS_LEDGER.md`）→ 7 包全量落地，全部新槽默认关：
+
+| 包 | 内容 | 判据 |
+|---|---|---|
+| W2 | hybrid_v2 台账补 F1 三件套（actual_source/degraded/degraded_reason，旧键保留） | `test_hybrid_route_stats` 绿 |
+| W5 | annotate 字段供给：gist/evidence 四元组/evidence_ids/refs 于写面，strength 序数只存（2605.00073 #6/#7/#8） | `test_annotate_fields` 2 夹具绿 |
+| W3 | causal 边生成面：强果因标记+同 session 高重叠→中性 `causal` 边（2604.16839 #6、2606.04329 #1/2） | `test_causal_edge_gen` 3 夹具绿 |
+| W6 | slot_current 版本链过滤（槽关逐字现行）+ slot 读取落盘留痕（slot_log_path） | `test_slot_current` 3 夹具绿 |
+| W4 | 轨迹蒸馏：同 session 连续前缀切分→成功/失败双库（write_procedure）+未决条（2609.21423 #1/#2/#4，2609.09153 #8/#12） | `test_trajectory_distill` 3 夹具绿 |
+| W1 | Store 每线程连接（autocommit 子连接+取用前清残留）+ parallel_fetch 真并行（须 thread_local 同开） | `test_store_thread_local` 3 夹具 + 母本探针六连绿 |
+| W7 | experience→working 改名（NETWORKS/classify/four_network/周报，双名兼容一版）+ 幂等迁移脚本 + PARITY 历史快照入库 | `test_network_working` 4 夹具绿 |
+
+W1 真因链（实测）：初版失败非并发本身，是槽位绑定时序——Store 的 thread_local 开关在
+构造时从 config 绑定，探针/夹具构造后改 _config 不回写 → 8 线程共用单连接。改为构造时传参
+口径后六连全绿；子连接 autocommit + 取用前清惰性事务残留为最终组合。
+
+全量：**557 passed, 3 skipped**（基线 538，新增 19 测）。未做：生产库迁移脚本执行（待拍板）、
+新槽开进生产（annotate_fields/causal_edge_gen/trajectory_distill/store_thread_local 均默认关）、
+#10 schema 判门通道重选（另行立项）。
