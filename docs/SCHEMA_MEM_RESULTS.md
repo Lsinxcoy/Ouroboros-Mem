@@ -723,3 +723,10 @@ execute 证据条的 `structured.goal` 缺失（只在 `plan_goal` 键下）→ 
 自动路由带 goal 选 goal_directed、带 session+ws 选 state_grounded（grounded=True）。
 全量：**538 passed, 3 skipped**（基线 529，新增 9 测）。未做：重启后生产分流观察（待 gateway 重启）、
 其余 12 策略自动路由（spec 禁令不变，只显式可达）。
+
+### 全档投产重启验证（2026-12-13 23:37）
+
+- 加载面：新 gateway PID 51772（23:27:02）晚于 config 五键写入（20:xx）、pyc 23:37:11 重生成、两副本 SYNCED——新代码确已进进程。
+- 污染清理：`working_state` 出现测试夹具行 `sess-s2c`（S2/S3 探针期写入生产库，23:00:17）——已以可写连接删除，回 0 行。教训：探针临时库路径须逐次核对落盘位置，不可在生产库上跑探针脚本。
+- 行为面（重启后首查）：台账 246（by_query 221/hybrid_v2 25）、helpful 27 仍涨；requested_mode 全 by_query——prefetch 开槽分支（mode=None+session 透传）代码正确（已核已安装副本 :449-462），普通查询无 goal/ws 时落 by_query 兜底是预期；goal/state/iterative 分流须等真实回合触发（S2 建行、R3 冷却 3600s 后首次 reflect+plan、真实长查询）。
+- 待验三项（下一轮对话后复查）：①working_state 出现真实 session 行（S2 触碰生效）；②reflective 条开始产出（R3 尾巴触发）；③长查询走 iterative。
