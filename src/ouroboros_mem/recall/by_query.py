@@ -23,12 +23,13 @@ class ByQuery:
                             event_id=req.extras.get("event_id"))
         lexical = fts_search(core._store, req.q, k=wide) \
             if has_fts else _bm25_search(core._store, req.q, k=wide)
-        global_res = GlobalRecall().run(core, req)
-        ghits = global_res.hits
+        # F6: Global 只在词法零命中时兜底；命中分支不再空跑五路视图（排序逐字不变）。
         allowed = {r["id"] for r in rows_for(core, req)}
         bigram = [h for h in bigram if h["item"]["id"] in allowed]
         lexical = [h for h in lexical if h["item"]["id"] in allowed]
         if not lexical and not bigram:
+            global_res = GlobalRecall().run(core, req)
+            ghits = global_res.hits
             return RecallResult(hits=ghits, meta={
                 "mode": "by_query", "has_fts": has_fts,
                 "routes": global_res.meta.get("routes"), "degraded": True,
