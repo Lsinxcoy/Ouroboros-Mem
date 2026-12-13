@@ -138,7 +138,8 @@ class OuroborosMemoryProvider:
         # F8 recall_auto_context 同样只透传显式真值（开 config 不传参=没开的历史坑）。
         self._slot_config = {}
         for _key in ("write_admission_enabled", "utility_in_ranking",
-                     "recall_auto_context"):
+                     "recall_auto_context", "reflect_plan_loop",
+                     "reflect_network_enabled", "plan_enabled"):
             if _as_bool(_cfg(config, _key, "", False)):
                 self._slot_config[_key] = True
         self._core = MemoryCore(
@@ -537,6 +538,28 @@ class OuroborosMemoryProvider:
             except Exception:  # noqa: BLE001 — measurement must not break turns
                 pass
             self._pending_utility = None
+        # R3 反思规划闭环尾巴（槽 reflect_plan_loop 默认关，关时逐字不变）：
+        # 开槽时在回合写入后做 reflect+plan（core 侧槽再gate、冷却在本层）。
+        # fail-open：任何异常只跳过本轮闭环，不阻断写回合。
+        _r3_done = False
+        if getattr(self, "_slot_config", {}).get("reflect_plan_loop"):
+            try:
+                _ws = core.get_working_state(session) or {}
+                _st = dict(_ws.get("state") or {})
+                _last = float(_st.get("_last_reflect_plan_at") or 0)
+                _cool = float(core._slot("reflect_cooldown_s", 3600))
+                if core._clock() - _last >= _cool:
+                    core.reflect_network(str(user_content or "")[:200],
+                                       session=session)
+                    core.plan_from_reflections(session)
+                    # plan 已写入 plans；重读 state 再合并冷却戳（勿用旧 _st 覆盖）
+                    _ws2 = core.get_working_state(session) or {}
+                    _st2 = dict(_ws2.get("state") or {})
+                    _st2["_last_reflect_plan_at"] = core._clock()
+                    core.update_working_state(session, state=_st2)
+                    _r3_done = True
+            except Exception:  # noqa: BLE001 — loop must not break turns
+                pass
         written = 0
         written_ids = []
         failed = 0
