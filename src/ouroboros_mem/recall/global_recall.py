@@ -77,4 +77,6 @@ class GlobalRecall:
         return RecallResult(hits=out, meta={
             "mode": "global", "routes": route_meta, "candidates": len(rows),
             "route_weights": list(weights),
+            "actual_source": "global",
+            "activation": {"query_ignored": True},
         })

@@ -46,6 +46,8 @@ def test_recall_mode_stats_grouped(tmp_path):
     m.record_utility([a["id"]], helpful=True, query_id=r1.meta["recall_id"])
     stats = m.recall_mode_stats()
     assert "recall:by_query" in stats or "by_query" in stats
-    # 每条模式一行：含 n 与 helpful_rate
+    # 每条模式一行：含 n 与 helpful_rate（by_mode/by_actual_source 为 F1 汇总键，跳过行形检查）
     for mode, row in stats.items():
+        if mode in ("by_mode", "by_actual_source"):
+            continue
         assert "n" in row and "helpful_rate" in row

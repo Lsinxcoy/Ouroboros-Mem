@@ -36,8 +36,13 @@ class StateGroundedRecall:
                 res = ByQuery().run(core, req)
             else:
                 res = GlobalRecall().run(core, req)
-            res.meta.update({"mode": "state_grounded", "grounded": False,
-                             "degraded": True})
+            res.meta.update({
+                "mode": "state_grounded", "grounded": False,
+                "degraded": True, "degraded_reason": "no_working_state",
+                "actual_source": str(res.meta.get("actual_source") or "by_query"),
+                "activation": {"transform_applied": False,
+                               "state_present": False},
+            })
             return res
         base = ByQuery().run(core, req) if str(req.q or "").strip() \
             else GlobalRecall().run(core, req)
@@ -61,4 +66,7 @@ class StateGroundedRecall:
             "mode": "state_grounded", "grounded": True,
             "session": req.session, "goal": (ws or {}).get("goal"),
             "routes": base.meta.get("routes"),
+            "actual_source": str(base.meta.get("actual_source") or "by_query"),
+            "activation": {"transform_applied": True, "state_present": True,
+                           "state_hits": len(out)},
         })

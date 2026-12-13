@@ -14,9 +14,24 @@ class MemoryV2:
     def run(self, core, req) -> RecallResult:
         if not str(req.q or "").strip():
             res = GlobalRecall().run(core, req)
-            res.meta.update({"mode": "memory_v2", "strategy": "facade-global",
-                             "degraded": True})
+            res.meta.update({
+                "mode": "memory_v2", "strategy": "facade-global",
+                "degraded": True, "degraded_reason": "facade_global",
+                "actual_source": "global_fallback",
+                "activation": {"facade": True, "transform_applied": False},
+            })
             return res
         res = ByQuery().run(core, req)
-        res.meta.update({"mode": "memory_v2", "strategy": "facade-fts"})
+        base_src = str(res.meta.get("actual_source") or "by_query_lexical")
+        res.meta.update({
+            "mode": "memory_v2", "strategy": "facade-fts",
+            "actual_source": base_src,
+            "activation": {"facade": True, "transform_applied": False},
+        })
+        if res.meta.get("degraded"):
+            res.meta.update({"degraded_reason":
+                             str(res.meta.get("degraded_reason") or "facade_fts_base_degraded")})
+        else:
+            res.meta.update({"degraded": True,
+                             "degraded_reason": "facade_fts_identity"})
         return res

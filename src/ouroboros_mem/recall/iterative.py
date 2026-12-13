@@ -61,8 +61,17 @@ class IterativeRecall:
                 break
         out.sort(key=lambda h: (-float(h.get("score") or 0.0),
                                 h["item"]["id"]))
-        return RecallResult(hits=out[:int(req.k)], meta={
+        added_n = len(out) - len(base.hits)
+        meta = {
             "mode": "iterative", "rounds": used_rounds,
             "expanded_terms": terms_all, "budget_used": len(out),
             "budget": budget, "routes": base.meta.get("routes"),
-        })
+            "actual_source": ("iterative_expand" if added_n
+                              else str(base.meta.get("actual_source") or "by_query")),
+            "activation": {"rounds_used": used_rounds,
+                           "terms": list(terms_all), "added_n": added_n},
+        }
+        if not added_n:
+            meta.update({"degraded": True,
+                         "degraded_reason": "no_expansion_added"})
+        return RecallResult(hits=out[:int(req.k)], meta=meta)

@@ -38,8 +38,18 @@ class ConfidentRecall:
             counts[h["breakdown"]["confidence_level"]] += 1
             out.append(h)
         out = out[:int(req.k)]
-        return RecallResult(hits=out, meta={
+        all_abstain = bool(out) and all(
+            (h.get("breakdown") or {}).get("confidence_level") == "abstain"
+            for h in out)
+        meta = {
             "mode": "confident", "levels": counts,
             "thresholds": list(THRESHOLDS),
             "routes": res.meta.get("routes"),
-        })
+            "confidence_semantics": "importance_label_not_probability",
+            "actual_source": str(res.meta.get("actual_source") or "by_query"),
+            "activation": {"transform_applied": True, "label_counts": dict(counts)},
+        }
+        if all_abstain:
+            meta.update({"degraded": True,
+                         "degraded_reason": "all_abstain_labels"})
+        return RecallResult(hits=out, meta=meta)

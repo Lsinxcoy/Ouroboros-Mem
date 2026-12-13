@@ -43,9 +43,16 @@ class EvidenceRecall:
                 h["breakdown"] = dict(h.get("breakdown") or {})
                 h["breakdown"]["evidence"] = {
                     "ids": list(ids), "negative": list(neg)}
-        return RecallResult(hits=base.hits, meta={
-            "mode": "evidence", "appended": True,
+        has_ev = bool(ids or neg)
+        meta = {
+            "mode": "evidence", "appended": has_ev,
             "evidence": {"ids": ids, "negative": neg, "refs": refs,
-                         "appended": True},
+                         "appended": has_ev},
             "routes": base.meta.get("routes"),
-        })
+            "actual_source": str(base.meta.get("actual_source") or "by_query"),
+            "activation": {"transform_applied": has_ev, "evidence_n": len(ids)},
+        }
+        if not has_ev:
+            meta.update({"degraded": True,
+                         "degraded_reason": "no_evidence_fields"})
+        return RecallResult(hits=base.hits, meta=meta)

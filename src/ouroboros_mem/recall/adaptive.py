@@ -43,9 +43,12 @@ class AdaptiveRecall:
         intent = detect_intent(req.q)
         boosts = _BOOST.get(intent, {})
         out = []
+        boosted = 0
         for h in res.hits:
             item = h["item"]
             boost = float(boosts.get(str(item.get("node_type")), 1.0))
+            if boost != 1.0:
+                boosted += 1
             h = dict(h)
             h["score"] = round(float(h.get("score") or 0.0) * boost, 6)
             h["breakdown"] = dict(h.get("breakdown") or {})
@@ -54,7 +57,14 @@ class AdaptiveRecall:
             out.append(h)
         out.sort(key=lambda h: (-h["score"], h["item"]["id"]))
         out = out[:int(req.k)]
-        return RecallResult(hits=out, meta={
+        meta = {
             "mode": "adaptive", "intent": intent,
             "routes": res.meta.get("routes"),
-        })
+            "actual_source": str(res.meta.get("actual_source") or "by_query"),
+            "activation": {"transform_applied": boosted > 0,
+                           "intent": intent, "boosted_n": boosted},
+        }
+        if boosted == 0:
+            meta.update({"degraded": True,
+                         "degraded_reason": "no_intent_boost"})
+        return RecallResult(hits=out, meta=meta)

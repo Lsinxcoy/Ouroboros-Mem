@@ -38,4 +38,7 @@ class BeamRecall:
         return RecallResult(hits=out, meta={
             "mode": "beam", "weights": list(WEIGHTS), "proxy": True,
             "routes": res.meta.get("routes"),
+            "actual_source": str(res.meta.get("actual_source") or "by_query"),
+            "activation": {"transform_applied": True,
+                           "wide_k": max(int(req.k), 32)},
         })

@@ -33,6 +33,9 @@ class ByQuery:
                 "mode": "by_query", "has_fts": has_fts,
                 "routes": global_res.meta.get("routes"), "degraded": True,
                 "reason": "no-lexical-hit",
+                "degraded_reason": "no-lexical-hit",
+                "actual_source": "global_fallback",
+                "activation": {"bigram_n": 0, "fts_n": 0},
             })
         # 论文口径是 FTS + bigram 的 RRF；global 只做无词法命中时的兜底，不参与稀释。
         rankings = [
@@ -61,4 +64,6 @@ class ByQuery:
         return RecallResult(hits=out, meta={
             "mode": "by_query", "has_fts": has_fts, "routes": route_meta,
             "candidates": len(by_id),
+            "actual_source": "by_query_lexical",
+            "activation": {"bigram_n": len(bigram), "fts_n": len(lexical)},
         })

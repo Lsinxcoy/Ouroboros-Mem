@@ -1408,21 +1408,36 @@ class MemoryCore:
         return self._recall_ledger.stats(mode=mode, since=since)
 
     def recall_mode_stats(self) -> dict:
-        """S3 策略统计面：按 mode 出 {n, helpful_rate, am, hm}（只读测量）。
+        """S3 策略统计面（F1 双口径，只读测量）。
 
-        helpful_rate = 该 mode 下 effect_status='helpful' 行占比；无分母为 0.0。
-        am/hm 为该 mode 单维的算术/几何均值占位（多轴拆分见 utility_distribution）。
+        顶层键 = 按 recall_events.mode（请求 mode）分组，保留旧结构兼容下游；
+        ``by_actual_source`` = 按 route_stats.actual_source 分组（真实来源，
+        旧行无此键时归 ``null`` 组）。每组 {n, helpful_rate, am, hm}，am/hm 为单维占位。
         """
         rows = self._store._conn.execute(
             "SELECT mode, COUNT(*) AS n,"
             " SUM(CASE WHEN effect_status='helpful' THEN 1 ELSE 0 END) AS h"
             " FROM recall_events GROUP BY mode").fetchall()
-        out: dict[str, dict] = {}
+        out: dict = {}
         for mode, n, h in rows:
             n = int(n or 0)
             rate = (int(h or 0) / n) if n else 0.0
             out[str(mode)] = {"n": n, "helpful_rate": round(rate, 6),
                               "am": round(rate, 6), "hm": round(rate, 6)}
+        by_mode = {k: dict(v) for k, v in out.items()}
+        src_rows = self._store._conn.execute(
+            "SELECT COALESCE(json_extract(route_stats, '$.actual_source'), 'null') AS src,"
+            " COUNT(*) AS n,"
+            " SUM(CASE WHEN effect_status='helpful' THEN 1 ELSE 0 END) AS h"
+            " FROM recall_events GROUP BY src").fetchall()
+        by_actual: dict[str, dict] = {}
+        for src, n, h in src_rows:
+            n = int(n or 0)
+            rate = (int(h or 0) / n) if n else 0.0
+            by_actual[str(src)] = {"n": n, "helpful_rate": round(rate, 6),
+                                   "am": round(rate, 6), "hm": round(rate, 6)}
+        out["by_mode"] = by_mode
+        out["by_actual_source"] = by_actual
         return out
 
     # ------------------------------------------------------------ S5 库健康
@@ -2790,10 +2805,21 @@ class MemoryCore:
             res = RecallResult(
                 hits=hits,
                 meta={"mode": canonical, "degraded": True,
-                      "error": type(exc).__name__, "detail": str(exc)[:120]},
+                      "error": type(exc).__name__, "detail": str(exc)[:120],
+                      "actual_source": "query_fallback",
+                      "degraded_reason": f"exception:{type(exc).__name__}",
+                      "activation": {"exception": True}},
             )
         res.meta.setdefault("mode", canonical)
         res.meta.setdefault("degraded", False)
+        # F1: 请求 mode ≠ 实际来源。策略未自报来源时 meta_source_missing 显式记账。
+        if not res.meta.get("actual_source"):
+            res.meta["actual_source"] = canonical
+            if not res.meta.get("degraded_reason"):
+                res.meta["degraded_reason"] = "meta_source_missing"
+        if res.meta.get("degraded") and not res.meta.get("degraded_reason"):
+            res.meta["degraded_reason"] = str(
+                res.meta.get("reason") or "identity_transform")
         now = self._clock()
         # W4 治本: 复用策略调用前生成的 _outer_qid（异常路径也已生成）。
         qid = locals().get("_outer_qid") or f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
@@ -2807,7 +2833,16 @@ class MemoryCore:
                 mode=f"recall:{canonical}", scope=req.scope, k=req.k,
                 n_hits=len(res.hits), selected_ids=ids, scores=scores,
                 zero_result=(len(res.hits) == 0),
-                route_stats={"degraded": bool(res.meta.get("degraded"))},
+                route_stats={
+                    "degraded": bool(res.meta.get("degraded")),
+                    "degraded_reason": str(
+                        res.meta.get("degraded_reason")
+                        or res.meta.get("reason") or ""),
+                    "requested_mode": canonical,
+                    "actual_source": str(res.meta.get("actual_source") or canonical),
+                    "activation": res.meta.get("activation") or {},
+                    "candidates_n": int(res.meta.get("candidates") or 0),
+                },
             )
         except Exception as ex:  # noqa: BLE001 — measurement fail-open
             try:

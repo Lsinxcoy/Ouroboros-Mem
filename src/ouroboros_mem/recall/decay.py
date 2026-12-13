@@ -36,4 +36,6 @@ class DecayRecall:
         return RecallResult(hits=out, meta={
             "mode": "decay", "decayed": len(out),
             "routes": res.meta.get("routes"),
+            "actual_source": str(res.meta.get("actual_source") or "by_query"),
+            "activation": {"transform_applied": True, "decayed_n": len(out)},
         })

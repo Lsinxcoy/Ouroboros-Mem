@@ -33,7 +33,15 @@ class GenerativeRecall:
                 gists.append(g)
                 h["breakdown"] = dict(h.get("breakdown") or {})
                 h["breakdown"]["gist"] = g
-        return RecallResult(hits=base.hits, meta={
-            "mode": "generative", "generative": True, "gists": len(gists),
+        meta = {
+            "mode": "generative", "generative": bool(gists), "gists": len(gists),
             "llm_calls": 0, "routes": base.meta.get("routes"),
-        }, text="\n".join(gists[:int(req.k)]))
+            "actual_source": str(base.meta.get("actual_source") or "by_query"),
+            "activation": {"transform_applied": bool(gists),
+                           "gist_n": len(gists)},
+        }
+        if not gists:
+            meta.update({"degraded": True,
+                         "degraded_reason": "no_gist_fields"})
+        return RecallResult(hits=base.hits, meta=meta,
+                            text="\n".join(gists[:int(req.k)]))

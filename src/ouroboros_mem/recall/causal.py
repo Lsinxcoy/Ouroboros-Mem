@@ -33,7 +33,10 @@ class CausalRecall:
                 seen.add(h["item"]["id"])
                 seeds.append(h)
         if not seeds:
+            seed_source = "global_fallback"
             seeds = GlobalRecall().run(core, req).hits
+        else:
+            seed_source = "lexical"
         by_id = {h["item"]["id"]: h for h in seeds}
         frontier = list(by_id)
         edges = 0
@@ -66,7 +69,15 @@ class CausalRecall:
         hits = list(by_id.values())
         hits.sort(key=lambda h: (-h["score"], h["item"]["id"]))
         hits = hits[:int(req.k)]
-        return RecallResult(hits=hits, meta={
+        meta = {
             "mode": "causal", "has_fts": has_fts, "causal_edges": edges,
             "seed_count": len(seeds),
-        })
+            "actual_source": "causal_graph" if edges else seed_source,
+            "activation": {"seeds_n": len(seeds), "edges_seen": edges,
+                           "expanded_n": max(0, len(by_id) - len(seeds)),
+                           "seed_source": seed_source},
+        }
+        if not edges:
+            meta.update({"degraded": True,
+                         "degraded_reason": "no_graph_edges"})
+        return RecallResult(hits=hits, meta=meta)

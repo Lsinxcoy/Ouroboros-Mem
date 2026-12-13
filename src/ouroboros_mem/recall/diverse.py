@@ -23,7 +23,14 @@ class DiverseRecall:
             res = GlobalRecall().run(core, wide)
         hits = dpp_order(list(res.hits), top_n=len(res.hits))
         hits = hits[:int(req.k)]
-        return RecallResult(hits=hits, meta={
+        meta = {
             "mode": "diverse", "diversity_applied": len(res.hits) >= 3,
             "candidates": len(res.hits), "routes": res.meta.get("routes"),
-        })
+            "actual_source": str(res.meta.get("actual_source") or "by_query"),
+            "activation": {"transform_applied": len(res.hits) >= 3,
+                           "candidates_n": len(res.hits)},
+        }
+        if len(res.hits) < 3:
+            meta.update({"degraded": True,
+                         "degraded_reason": "too_few_candidates_for_dpp"})
+        return RecallResult(hits=hits, meta=meta)

@@ -44,4 +44,6 @@ class FourNetworkRecall:
         out.sort(key=lambda h: (-h["score"], h["item"]["id"]))
         return RecallResult(hits=out[:int(req.k)], meta={
             "mode": "four_network", "networks": per_net,
+            "view_only": True, "actual_source": "four_network_view",
+            "activation": {"query_ignored": True, "networks": dict(per_net)},
         })
