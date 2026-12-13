@@ -708,3 +708,18 @@ execute 证据条的 `structured.goal` 缺失（只在 `plan_goal` 键下）→ 
 - gateway 重启验证：新进程 PID 29456 创建 20:33:16（晚于 config 写入 20:15:41），provider pyc 20:40:37 重生成——新代码确已加载。
 - 重启后首查台账：total 234（重启前 233）、helpful 17（前 16）、mode 仍 recall:by_query 211 + hybrid_v2 23——自动路由五档中普通查询无 goal/session 时落 by_query 兜底是预期行为，需真实流量积累才分流出 goal_directed/state_grounded 行。
 - 后续判据（不变）：helpful ≥20 且 by_actual_source 出现非 by_query 分布稳定后，再开 R 四槽；攒分布期不动生产 config。
+
+### 全档投产 S1–S4（2026-12-13 晚，spec `2026-12-13-all-recall-tiers-production-spec.md`）
+
+| 步 | 内容 | 判据 |
+|---|---|---|
+| S1 | iterative 触发口径中英混排（`_long_query` + 槽 `iterative_long_min`，关槽逐字现行） | `test_iterative_trigger` 4 夹具绿 |
+| S2 | provider `sync_turn` 触碰建行（`ws_touch_on_turn`，只写时间戳不写 goal、state 合并防覆盖） | `test_provider_ws_touch` 3 夹具绿 |
+| S3a | 透传补独缺 `plan_execute_enabled` 键（四键齐全断言） | `test_provider_passthrough_loop` 绿 |
+| S3b | 生产 config 开五键+`iterative_long_min=8`（用户拍板全部打开，`hermes config set`，待重启生效） | config 回读 377–383 行 |
+| S4 | 16 档显式可达性验收（临时库）：零异常、actual_source 非空、degraded 在枚举内（补登记 `no_evidence_fields`/`no_gist_fields`/`facade_fts_identity` 三值） | 16/16 可达 |
+
+同库两臂灰度（S3b 开槽前）：槽关 goal_directed `no_goal` vs 槽开 `matched=3/transform=True`；
+自动路由带 goal 选 goal_directed、带 session+ws 选 state_grounded（grounded=True）。
+全量：**538 passed, 3 skipped**（基线 529，新增 9 测）。未做：重启后生产分流观察（待 gateway 重启）、
+其余 12 策略自动路由（spec 禁令不变，只显式可达）。
