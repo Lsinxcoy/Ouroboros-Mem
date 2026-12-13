@@ -4335,6 +4335,11 @@ class MemoryCore:
         return _exec(self, session, plan_index=plan_index,
                      max_steps=max_steps)
 
+    def distill_trajectories(self, session: str) -> dict:
+        """W4 委托：轨迹蒸馏（槽 ``trajectory_distill`` 默认关）。"""
+        from .distill import distill_trajectories as _distill
+        return _distill(self, session)
+
     # ---------------------------------------------------------------- audit
     @property
     def trust_threshold(self) -> float:
