@@ -237,8 +237,22 @@ class MemoryCore:
         return units >= int(min_units)
 
     def _slot(self, key: str, default):
-        """读一个配置槽位并登记 —— 没被读过 = 假配置。"""
+        """读一个配置槽位并登记 —— 没被读过 = 假配置。
+
+        W6: 槽 `slot_log_path` 非空时每次读取追加一行 jsonl（跨重启留痕，
+        dead_slots 的长期判据）；默认空 = 不落盘、逐字现行。
+        """
         self._slots_read.add(key)
+        _log = self._config.get("slot_log_path") or ""
+        if _log:
+            try:
+                import json as _json
+                with open(str(_log), "a", encoding="utf-8") as _f:
+                    _f.write(_json.dumps(
+                        {"key": key, "ts": self._clock()},
+                        ensure_ascii=False) + "\n")
+            except Exception:  # noqa: BLE001 — 留痕失败不阻断读槽
+                pass
         return self._config.get(key, default)
 
     @property
@@ -2940,6 +2954,7 @@ class MemoryCore:
               record_event: bool = True,
               event_mode: str | None = None,
               event_id: str | None = None,
+              slot_current: bool | None = None,
               order: str = "score"):
         """`track=False` = **只读查询**：不写 last_access / access_count / 复核队列。
 
@@ -3174,6 +3189,26 @@ class MemoryCore:
             for key in sorted(groups):
                 ordered.extend(dpp_order(groups[key], top_n=diversity_top_n))
             hits = ordered
+        # W6: slot_current（同 slot 版本链只留当前版；槽默认关，关时逐字现行）。
+        # 当前版=同 slot 里 version 最大者（并列取 created_at 最新）。
+        _want_current = (bool(self._slot("slot_current_enabled", False))
+                         if slot_current is None else bool(slot_current))
+        if _want_current:
+            _best: dict = {}
+            for _h in hits:
+                _it = _h.get("item") or {}
+                _s = _it.get("slot")
+                if not _s:
+                    continue
+                _key = (int(_it.get("version") or 0),
+                        float(_it.get("created_at") or 0.0))
+                _cur = _best.get(str(_s))
+                if _cur is None or _key > _cur[0]:
+                    _best[str(_s)] = (_key, _h)
+            _keep = {id(v[1]) for v in _best.values()}
+            hits = [h for h in hits
+                    if not (h.get("item") or {}).get("slot")
+                    or id(h) in _keep]
         out = self._assemble(hits, k, reserve_slots)
         for h in out:
             if h["item"].get("kind") == "chunk":
