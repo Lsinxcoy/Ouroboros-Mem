@@ -19,7 +19,8 @@ def test_library_health_includes_four_network_counts(tmp_path):
     m.close()
     script = pathlib.Path(__file__).parent.parent / "scripts" / "library_health.py"
     env = dict(**__import__("os").environ)
-    env["PYTHONPATH"] = "src;.;integrations"
+    sep = ";" if sys.platform.startswith("win") else ":"
+    env["PYTHONPATH"] = sep.join(["src", ".", "integrations"])
     out = subprocess.run(
         [sys.executable, str(script), "--db", db],
         capture_output=True, text=True, cwd=str(pathlib.Path(__file__).parent.parent),
