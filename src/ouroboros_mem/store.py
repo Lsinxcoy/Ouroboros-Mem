@@ -510,6 +510,12 @@ class Store:
             (from_id, to_id, relation, float(at)))
         self._commit()
 
+    def ref_relation_counts(self) -> dict[str, int]:
+        """F4: refs 边关系分布（只读计数，供 library_health 展示边面）。"""
+        rows = self._conn.execute(
+            "SELECT relation, COUNT(*) FROM refs GROUP BY relation").fetchall()
+        return {str(r[0]): int(r[1]) for r in rows}
+
     def refs_of(self, item_id: str, *, now: float | None = None,
                 ) -> list[tuple[str, str, str]]:
         """双向取关系边（T90 hop 扩展用）。

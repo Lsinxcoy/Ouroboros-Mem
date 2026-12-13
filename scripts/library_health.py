@@ -30,6 +30,7 @@ def main(argv=None) -> int:
         rep = core.library_health()
         rep["utility_distribution"] = core.utility_distribution()
         rep["recall_mode_stats"] = core.recall_mode_stats()
+        rep["ref_relation_counts"] = core._store.ref_relation_counts()
         # F3: 按 MODE_LAYER 汇总请求量（只读展示，口径仍为请求 mode）
         from ouroboros_mem.recall.registry import MODE_LAYER
         layer_counts: dict[str, int] = {}

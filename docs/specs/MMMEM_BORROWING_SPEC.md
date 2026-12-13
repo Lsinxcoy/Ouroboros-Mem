@@ -300,3 +300,10 @@ CREATE INDEX IF NOT EXISTS ix_exp_adopt_recall ON experience_adoptions(recall_id
 
 顺序：W4（审计，只读）→ W1（路由，纯增量）→ W2（开箱两槽，须全量回归）→
 W3（hops 字段，bench 侧）。每片：RED 测试 → 实现 → 全量回归 → 提交。
+
+## 12. 召回分层与边契约（2026-12-13 修复方案）
+
+- **四层**（`registry.MODE_LAYER`，只标注不拦截）：candidate（by_query/causal/hela/iterative，独立产生候选）/ view（global/four_network，无 query 语义，禁止用 recall@5 竞速评价）/ rerank（adaptive/beam/decay/diverse/goal_directed/state_grounded，只在既有候选集变换）/ annotate（confident/evidence/generative，只贴标签不改候选）/ facade（memory_v2，纯门面）。
+- **记账**：台账 `route_stats` 增 `actual_source`/`degraded_reason`/`activation`（F1）；`recall_mode_stats` 双口径（`by_mode` 请求名 + `by_actual_source` 真实来源）。请求名 ≠ 实际来源时旧口径会错记功劳，判读必须看双口径。
+- **边词表**：现行写入面关系 = cites/contradicts/supersedes/superseded_by/derived_from/derived/summarized_from/reflects_on/fused_from/fused_into/invalidated_by。causal 预留六词（causes/caused_by/causal/leads_to/because/prevents）当前无写入面；`causal` 可走集 = 预留六词 ∩ 实际边，`hela` 可走集 = 全部现行关系。无边时恒 `degraded(no_graph_edges)`（可观察终态）。边生成器另案立项，须先定词表与置信度门。
+- **图融合**：`graph_rrf_fuse` 槽默认关。关时扩展分乘性衰减混排（现行行为）；开时种子主排名 + 扩展独立排名 RRF（第二路只补位）。
