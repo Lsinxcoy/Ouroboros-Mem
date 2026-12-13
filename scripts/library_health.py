@@ -31,6 +31,20 @@ def main(argv=None) -> int:
         rep["utility_distribution"] = core.utility_distribution()
         rep["recall_mode_stats"] = core.recall_mode_stats()
         rep["ref_relation_counts"] = core._store.ref_relation_counts()
+        # N1 轻量版：four_network 四系计数（只读旁路统计，给视图层一个可观察消费面；
+        # 正统 reflect/plan 闭环另案，不在此脚本内）。
+        try:
+            _rows = core._store._conn.execute(
+                "SELECT network, COUNT(*) FROM items "
+                "WHERE COALESCE(tier, '') != 'archived' GROUP BY network").fetchall()
+            _counts = {str(r[0]): int(r[1]) for r in _rows if r[0] is not None}
+        except Exception as _ex:  # fail-open 留痕，不静默归零误导判读
+            print(f"four_network_counts query failed: {_ex}")
+            _counts = {}
+        rep["four_network_counts"] = {
+            net: int(_counts.get(net, 0))
+            for net in ("experience", "semantic", "procedural", "episodic")
+        }
         # F3: 按 MODE_LAYER 汇总请求量（只读展示，口径仍为请求 mode）
         from ouroboros_mem.recall.registry import MODE_LAYER
         layer_counts: dict[str, int] = {}
