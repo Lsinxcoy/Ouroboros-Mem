@@ -676,6 +676,23 @@ class MemoryCore:
         }, token=self._writer_token)
         # P2-5：内容版本账本（原文 v0）
         self._store.add_version(item_id, 0, content, now, "write", provenance.get("parents"))
+        # W3: causal 边生成（槽 causal_edge_gen 默认关，关时零新边）。
+        # 新条含强果因标记且与同 session 既有条高重叠 → 中性 `causal` 边，
+        # weight=标记强度；方向解析留读侧，本层不猜测因果方向。
+        if bool(self._slot("causal_edge_gen", False)) and provenance.get("session"):
+            try:
+                from .edge_gen import should_link as _should_link
+                _sess = str(provenance["session"])
+                _others = self._store._conn.execute(
+                    "SELECT id, content FROM items WHERE id != ? AND "
+                    "json_extract(provenance, '$.session') = ? LIMIT 20",
+                    (item_id, _sess)).fetchall()
+                for _oid, _ocontent in _others:
+                    _w = _should_link(content, str(_ocontent or ""))
+                    if _w > 0:
+                        self._store.add_ref(_oid, item_id, "causal", weight=_w)
+            except Exception:  # noqa: BLE001 — edge gen must not break writes
+                pass
         for ref_id in (refs or []):
             self._store.add_ref(item_id, ref_id, "cites")
         if contradict_id and not slot_val:

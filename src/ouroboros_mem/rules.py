@@ -251,7 +251,9 @@ _INFERRED_TYPES = {"model", "llm", "inference", "reflection", "genesis", "evolut
                    "extraction", "consolidation", "dream", "page_rebuild",
                    # R4 计划执行落档条：系统自生成证据，语义上属推断类（不加则落 unknown，
                    # 被 recall safe 过滤全滤、计划证据永远召不回——灰度对照抓到的真断点）
-                   "plan_execution"}
+                   "plan_execution",
+                   # W3 边生成器产物标记：确定性规则推断出的边（2606.04329 判据 1）
+                   "edge_inference"}
 
 
 def authority_of(source_type: str, trust: float = 0.5) -> str:
