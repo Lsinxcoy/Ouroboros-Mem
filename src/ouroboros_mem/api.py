@@ -3025,7 +3025,13 @@ class MemoryCore:
             if _want is not None:
                 if isinstance(_want, (list, tuple, set)):
                     _wants = set(str(x) for x in _want)
+                    # W7 双名兼容（query 主路，与 views.rows_for 同口径）
+                    if _tax_key == "network" and ("working" in _wants or "experience" in _wants):
+                        _wants |= {"working", "experience"}
                     rows = [r for r in rows if str(r.get(_tax_key)) in _wants]
+                elif _tax_key == "network" and str(_want) in ("working", "experience"):
+                    rows = [r for r in rows
+                            if str(r.get(_tax_key)) in ("working", "experience")]
                 else:
                     rows = [r for r in rows if str(r.get(_tax_key)) == str(_want)]
         if f.get("source_type") is not None:

@@ -43,8 +43,10 @@ def main(argv=None) -> int:
             _counts = {}
         rep["four_network_counts"] = {
             net: int(_counts.get(net, 0))
-            for net in ("experience", "semantic", "procedural", "episodic")
+            for net in ("working", "semantic", "procedural", "episodic")
         }
+        # W7 双名期：存量 experience 行并入 working 计数（迁移脚本跑前口径不丢数）
+        rep["four_network_counts"]["working"] += int(_counts.get("experience", 0))
         # F3: 按 MODE_LAYER 汇总请求量（只读展示，口径仍为请求 mode）
         from ouroboros_mem.recall.registry import MODE_LAYER
         layer_counts: dict[str, int] = {}

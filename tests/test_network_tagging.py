@@ -18,9 +18,9 @@ def _net(m, content, kind="episodic"):
 
 def test_experience_signal_wins_over_episode_node(tmp_path):
     m = MemoryCore(str(tmp_path / "n2.db"))
-    # 含强 experience 信号的经历类内容 → experience（修复前被 episode node 截胡到 episodic）
+    # 含强 experience 信号的经历类内容 → working（W7 改名，原 experience；修复前被 episode node 截胡到 episodic）
     net = _net(m, "经历了一次部署故障，当时系统报警了")
-    assert net == "experience", net
+    assert net == "working", net
 
 
 def test_procedure_still_procedural(tmp_path):

@@ -21,9 +21,17 @@ def rows_for(core, req) -> list[dict]:
         if want is not None:
             if isinstance(want, (list, tuple, set)):
                 wants = {str(x) for x in want}
+                # W7 双名兼容：experience 与 working 互通一版（存量未迁移时不丢行）
+                if key == "network" and ("working" in wants or "experience" in wants):
+                    wants |= {"working", "experience"}
                 rows = [r for r in rows if str(r.get(key)) in wants]
             else:
-                rows = [r for r in rows if str(r.get(key)) == str(want)]
+                # W7 双名兼容（单值同上）
+                if key == "network" and str(want) in ("working", "experience"):
+                    rows = [r for r in rows
+                            if str(r.get(key)) in ("working", "experience")]
+                else:
+                    rows = [r for r in rows if str(r.get(key)) == str(want)]
     if f.get("min_importance") is not None:
         rows = [r for r in rows if float(r.get("importance") or 0.0) >= float(f["min_importance"])]
     if req.scope is not None:

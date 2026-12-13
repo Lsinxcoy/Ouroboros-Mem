@@ -10,11 +10,11 @@ def _src():
 
 def test_four_network_returns_each_network(tmp_path):
     mem = MemoryCore(str(tmp_path / "fn.db"))
-    for i, net in enumerate(("experience", "semantic", "procedural", "episodic")):
+    for i, net in enumerate(("working", "semantic", "procedural", "episodic")):
         mem.write("semantic", f"network {net} {i}", _src(), network=net)
     res = FourNetworkRecall().run(mem, RecallRequest(k=10))
     counts = res.meta["networks"]
-    for net in ("experience", "semantic", "procedural", "episodic"):
+    for net in ("working", "semantic", "procedural", "episodic"):
         assert counts[net] >= 1
     assert {h["breakdown"]["network"] for h in res.hits} >= {
-        "experience", "semantic", "procedural", "episodic"}
+        "working", "semantic", "procedural", "episodic"}

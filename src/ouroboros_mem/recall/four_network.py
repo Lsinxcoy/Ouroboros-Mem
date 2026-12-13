@@ -1,9 +1,9 @@
-"""FourNetwork：按 taxonomy.NETWORKS 分类轴（experience/semantic/procedural/episodic）分层视图。
+"""FourNetwork：按 taxonomy.NETWORKS 分类轴（working/semantic/procedural/episodic）分层视图。
 
-F9 视图语义钉死：四值是 ``taxonomy.NETWORKS`` 分类轴，不是 CoALA 的
-working/episodic/semantic/procedural 四记忆模块（2309.02427 §4.1）——本实现无 working
-视图、无 query 相关性（meta.view_only=True、activation.query_ignored=True），
-禁止拿 recall@5 与 by_query 竞速评价，禁止在文档中称其为四模块实现。
+W7: 分类轴取值 experience→working 改名对齐 CoALA 原名（2309.02427 §4.1）；
+轴语义不变——仍是 taxonomy 分类轴，本实现无 working **模块**、无 query 相关性
+（meta.view_only=True、activation.query_ignored=True），禁止拿 recall@5 与
+by_query 竞速评价，禁止在文档中称其为四模块实现。
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from .contracts import RecallResult
 from .global_recall import GlobalRecall
 from .registry import register
 
-NETWORKS = ("experience", "semantic", "procedural", "episodic")
+NETWORKS = ("working", "semantic", "procedural", "episodic")
 
 
 @register

@@ -15,7 +15,7 @@ NODE_TYPES = frozenset({
     "identity", "preference", "belief",
 })
 MEMORY_TYPES = frozenset({"procedural", "critical", "core", "normal", "background"})
-NETWORKS = frozenset({"experience", "semantic", "procedural", "episodic"})
+NETWORKS = frozenset({"working", "semantic", "procedural", "episodic"})
 MEMORY_TIERS = frozenset({
     "raw", "working", "short_term", "long_term", "semantic", "episodic",
     "procedural", "archive",
@@ -50,7 +50,7 @@ _MEMORY_RULES = (
 )
 
 _NETWORK_RULES = (
-    (re.compile(r"(经历|体验|事件|episode|experience|event|anomaly)", re.I), "experience"),
+    (re.compile(r"(经历|体验|事件|episode|experience|event|anomaly)", re.I), "working"),
     (re.compile(r"(步骤|流程|procedure|skill|runbook|howto)", re.I), "procedural"),
     (re.compile(r"(过去|当时|昨天|上次|时间线|when|timeline)", re.I), "episodic"),
 )
@@ -135,7 +135,7 @@ def classify_network(kind: str, node_type: str, content: str) -> str:
     # 强 experience 信号先行（含“经历/部署故障”这类叙事型内容）；
     # 纯步骤型（无强信号词）仍由 procedure node 短路到 procedural。
     if re.search(r"(经历|体验|亲历|事件复盘|亲身经历|实测经历)", text):
-        return "experience"
+        return "working"
     if node_type == "procedure":
         return "procedural"
     if node_type in ("episode", "punishment"):

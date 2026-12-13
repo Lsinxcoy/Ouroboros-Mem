@@ -32,5 +32,5 @@ def test_library_health_includes_four_network_counts(tmp_path):
     assert isinstance(counts, dict), rep.keys()
     total = sum(int(v or 0) for v in counts.values())
     assert total >= 3
-    for net in ("experience", "semantic", "procedural", "episodic"):
+    for net in ("working", "semantic", "procedural", "episodic"):
         assert net in counts, counts
