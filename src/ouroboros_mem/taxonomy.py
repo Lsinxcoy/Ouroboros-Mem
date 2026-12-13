@@ -125,14 +125,23 @@ def classify_memory_type(kind: str, node_type: str, content: str,
 
 
 def classify_network(kind: str, node_type: str, content: str) -> str:
-    """先按 node_type，再按内容规则，最后按 kind。"""
+    """N2: 强 experience 信号先行，再按 node_type，最后按内容规则/kind。
+
+    procedure node 恒 procedural（步骤类不夺）；其余 node_type 命中强 experience
+    信号词（经历/体验/亲历/事件复盘）时优先落 experience 系——修复前 episode/fact
+    的 node 分发把这类内容全截胡到 episodic/semantic，experience 系只剩个位数。
+    """
+    text = str(content or "")
+    # 强 experience 信号先行（含“经历/部署故障”这类叙事型内容）；
+    # 纯步骤型（无强信号词）仍由 procedure node 短路到 procedural。
+    if re.search(r"(经历|体验|亲历|事件复盘|亲身经历|实测经历)", text):
+        return "experience"
     if node_type == "procedure":
         return "procedural"
     if node_type in ("episode", "punishment"):
         return "episodic"
     if node_type in ("fact", "concept", "rule", "relation", "entity"):
         return "semantic"
-    text = str(content or "")
     for pattern, network in _NETWORK_RULES:
         if pattern.search(text):
             return network
