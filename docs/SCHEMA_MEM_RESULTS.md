@@ -672,3 +672,22 @@ hunt continues; no threshold change, no extra rounds.
 生产分布复核（修复时点）：`recall_events` by_query 203 / hybrid_v2 19；network 分布 episodic 283 / experience 11 / procedural 66 / semantic 80（N2 后新写入 experience 占比预期上升，存量不回填）。
 
 未做（单独立项见后续讨论）：reflect/plan/execute 正统闭环（SYNTHEX `act_reflect_mixin.py:2447` B7 G01 已有消费端，本仓无）；`NETWORKS.experience` 是否更名 `working` 对齐 CoALA（涉 taxonomy 全量迁移）。
+
+## Reflect-plan loop (2026-12-13, R1–R4)
+
+> 定位：补 reflect→plan→execute 正统闭环（机制移植，不搬 SYNTHEX 形态）。
+> 论文判据 P1–P10 见 `docs/superpowers/specs/2026-12-13-reflect-plan-loop-spec.md`；工程判断逐条标 `[工程]`。
+> 全部槽默认关、关时逐字不变；零 LLM、零新表；与 schema flags / ivf_nprobe / 预注册门正交。
+
+| 项 | 内容 | 判据 |
+|---|---|---|
+| R1 | `reflect_network` 四探针（主题词频/矛盾/跨网统计/高重要性合成）经 `reflect()` 模板落 `reflective` 条，来源链与 `reflect_budget` 复用 | `test_reflect_network` 3 夹具绿 |
+| R2 | `plan_from_reflections` 提案（3 变体）→评估打分→选最优 1 条落 `working_state.state.plans`，带 `from_step` | `test_plan_from_reflections` 3 夹具绿 |
+| R3 | provider `sync_turn` 尾巴开槽触发 reflect+plan，冷却 `reflect_cooldown_s=3600`，fail-open | `test_provider_reflect_plan` 2 夹具绿 |
+| R4 | `execute_plan` 状态机 pending→executing→done，逐条落 episodic 证据（不碰 procedure，P8）；新反思到达重规划未完成步（P4） | `test_plan_execute` 4 夹具绿 |
+
+移植中修正的两个真缺陷（本地口径）：
+1. 中文主题提取：SYNTHEX 按空格 split 对中文失效（整串一词、词频恒 1），改 2-gram，与既有 bigram 通道同口径。
+2. 矛盾探针否定判断：2-gram 吞掉「不必」整词，单字否定集在 token 上恒不匹配，改原文子串匹配。
+
+全量：**528 passed, 3 skipped**（基线 516，新增 12 测）。未做（另案）：LLM 版反思/规划；`NETWORKS.experience` 改名对齐 CoALA 判据 1；开槽灰度（`goal_directed grounded` 对照）——生产槽位维持关停，待分布证据再议。
