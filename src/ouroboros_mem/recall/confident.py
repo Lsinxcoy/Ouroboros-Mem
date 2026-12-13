@@ -1,4 +1,8 @@
-"""四级置信度标签：0.9/0.7/0.4，低于 0.4 标 abstain。"""
+"""四级重要性分档标签：0.9/0.7/0.4，低于 0.4 标 abstain。
+
+F7 注：阈值是 effective_importance 的分档常量，不是校准概率；abstain 只是标签名，
+mode 层不据此弃权（弃权归调用方），见 meta["confidence_semantics"]。
+"""
 from __future__ import annotations
 
 from ..retrieval import effective_importance

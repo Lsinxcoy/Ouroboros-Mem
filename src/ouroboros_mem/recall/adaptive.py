@@ -41,7 +41,10 @@ class AdaptiveRecall:
         else:
             res = GlobalRecall().run(core, req)
         intent = detect_intent(req.q)
-        boosts = _BOOST.get(intent, {})
+        # F7: boost 表可经 extras["intent_boosts"] 注入（整表替换）；未传走模块常量。
+        boosts_table = req.extras.get("intent_boosts")
+        boost_src = boosts_table if isinstance(boosts_table, dict) else _BOOST
+        boosts = boost_src.get(intent, {}) if isinstance(boost_src, dict) else {}
         out = []
         boosted = 0
         for h in res.hits:
