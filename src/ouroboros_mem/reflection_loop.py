@@ -404,7 +404,7 @@ def execute_plan(core, session: str, *, plan_index: int = -1,
             "episodic", text,
             {"type": "plan_execution", "trust": 0.8, "session": str(session)},
             structured={"plan_goal": plan.get("goal", ""), "step": i,
-                        "plan_index": idx},
+                        "plan_index": idx, "goal": plan.get("goal", "")},
         )
         core._store.log(core._clock(), "plan_execute", str(r.get("id")),
                         {"session": str(session), "step": i, "plan_index": idx})
