@@ -2697,8 +2697,13 @@ class MemoryCore:
             except Exception:
                 pass
         out = out[:int(k)]
+        # W2: route_stats 补 F1 三件套（actual_source/degraded/degraded_reason），
+        # 与 recall 路同构——旧 weights/channels 键保留兼容历史解析。
         rid = (self._record_event(q, k, out, "hybrid_v2", scope=scope,
-                                  route_stats={"weights": w, "channels": channels})
+                                  route_stats={"weights": w, "channels": channels,
+                                               "actual_source": "hybrid_v2",
+                                               "degraded": False,
+                                               "degraded_reason": ""})
                if record_event else None)
         if return_meta:
             return {"hits": out, "recall_id": rid, "channels": channels,
