@@ -194,3 +194,135 @@ def reflect_network(core, query: str, *, session: str = "",
         "parents": out.get("parents") or [],
     }
     return result
+
+
+# ------------------------------------------------------------------ R2 plan
+
+_GOAL_KW = ("should", "need", "must", "recommend", "suggest", "plan",
+            "action", "应", "需", "必须", "建议")
+
+
+def _extract_key_terms(texts: list[str], top_n: int = 5) -> list[str]:
+    counts: Counter = Counter()
+    for t in texts:
+        for w in set(_tokens(t)):
+            if w not in _STOP and len(w) > 1:
+                counts[w] += 1
+    return [w for w, _ in counts.most_common(top_n)]
+
+
+def _synthesize_plan(reflections: list[str], goal: str, variant: int,
+                     evidence_n: int) -> dict:
+    """单变体提案（SYNTHEX _synthesize_plan 结构改写版）。
+
+    priority 不用字符串计数（SYNTHEX 的 "importance" in r 计数不可靠），
+    改用证据条覆盖率近似，评估阶段再与可执行性合成。[工程]
+    """
+    if goal:
+        plan_goal = goal
+    else:
+        picked = ""
+        for r in reflections:
+            for s in str(r).split("。"):
+                s = s.strip()
+                if len(s) > 10 and any(kw in s.lower() for kw in _GOAL_KW):
+                    picked = s
+                    break
+            if picked:
+                break
+        plan_goal = picked or f"应用 {len(reflections)} 条反思的结论"
+
+    key_terms = _extract_key_terms(reflections)
+    base = [
+        "分析记忆系之间的模式与矛盾",
+        "综合跨系洞察（主题/矛盾/重要性）",
+        "验证矛盾记忆并记录处理决定",
+        f"按证据条数（n={evidence_n}）排序行动优先级",
+        f"执行目标导向的检索验证：{plan_goal[:40]}",
+    ]
+    variants = {
+        0: [f"深度反思核心词『{key_terms[0] if key_terms else '主概念'}』", *base,
+            "以模拟执行评估计划有效性"],
+        1: [*base, f"探索替代解读『{key_terms[1] if len(key_terms) > 1 else '次概念'}』",
+            "与既往计划结果对照"],
+        2: [f"交叉核验 {len(reflections)} 条反思假设", *base,
+            "多系视角合成复合行动"],
+    }
+    actions = variants.get(variant, base)
+
+    joined = " ".join(reflections)
+    prereqs: list[str] = []
+    if "跨" in joined and "系" in joined:
+        prereqs.append("跨系对齐已验证")
+    if "矛盾" in joined:
+        prereqs.append("矛盾已处理")
+    if not prereqs:
+        prereqs.append("记忆检索已完成")
+
+    priority = 0.5 if reflections else 0.2
+    if any("矛盾" in r for r in reflections):
+        priority = 0.65
+    return {"goal": plan_goal, "actions": actions,
+            "priority": round(priority, 2), "prerequisites": prereqs,
+            "variant": variant, "num_reflections": len(reflections)}
+
+
+def plan_from_reflections(core, session: str, *, goal: str = "",
+                          num_plans: int = 3) -> dict:
+    """R2：提案→评估→选择（2309.02427 §4.6），最优 1 条落 working_state。
+
+    槽 ``plan_enabled`` 默认 False；无反思时返回 no_reflections 不伪造计划。
+    计划存 ``working_state.state.plans``（P5 跨调用持久；P7 Reasoning 写短时），
+    带 ``from_step`` 游标（P4 重规划只动未完成步）与 status=pending。
+    """
+    if not bool(core._slot("plan_enabled", False)):
+        return {"status": "disabled", "plan": None}
+
+    ws = core.get_working_state(session) or {}
+    state = dict(ws.get("state") or {})
+    reflection_ids = state.get("reflection_ids") or []
+
+    # 最近反思条：直接查 reflective kind（不走 recall，避免台账噪音）
+    rows = core._store._conn.execute(
+        "SELECT id, content FROM items WHERE kind='reflective' "
+        "ORDER BY created_at DESC LIMIT 5").fetchall()
+    reflections = [str(r[1] or "") for r in rows]
+    if not reflections:
+        return {"status": "no_reflections", "plan": None}
+
+    evidence_n = 0
+    for rid, _c in rows:
+        try:
+            evidence_n += int(core._store._conn.execute(
+                "SELECT COUNT(*) FROM refs WHERE from_id=? AND relation='cites'",
+                (rid,)).fetchone()[0] or 0)
+        except Exception:
+            pass
+
+    proposals = [_synthesize_plan(reflections, goal, v, evidence_n)
+                 for v in range(max(1, num_plans))]
+
+    def _score(p):
+        # 评估（P6 Evaluation）：priority + 可执行性 + 证据覆盖率 [工程]
+        exec_ok = 1.0 if not p["prerequisites"] else (
+            0.8 if "检索已完成" in " ".join(p["prerequisites"]) else 0.5)
+        coverage = min(evidence_n / 10.0, 1.0) if evidence_n else 0.2
+        return 0.5 * p["priority"] + 0.3 * exec_ok + 0.2 * coverage
+
+    best = max(proposals, key=_score)
+    plan = dict(best)
+    plan["status"] = "pending"
+    plan["from_step"] = int(ws.get("step") or 0)
+    plan["created_at"] = core._clock()
+    plan["score"] = round(_score(best), 3)
+
+    plans = list(state.get("plans") or [])
+    plans.append(plan)
+    state["plans"] = plans
+    state.setdefault("reflection_ids", reflection_ids)
+    core.update_working_state(session, goal=goal or ws.get("goal"),
+                              state=state)
+    core._store.log(core._clock(), "plan_create", str(session),
+                    {"goal": plan["goal"], "score": plan["score"],
+                     "variant": plan["variant"]})
+    return {"status": "planned", "plan": plan}

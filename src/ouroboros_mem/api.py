@@ -4229,6 +4229,12 @@ class MemoryCore:
         return _reflect_network(self, query, session=session,
                                 num_reflections=num_reflections, top_k=top_k)
 
+    def plan_from_reflections(self, session: str, *, goal: str = "",
+                              num_plans: int = 3) -> dict:
+        """R2 委托：提案→评估→选择，最优计划落 working_state（槽默认关）。"""
+        from .reflection_loop import plan_from_reflections as _plan
+        return _plan(self, session, goal=goal, num_plans=num_plans)
+
     # ---------------------------------------------------------------- audit
     @property
     def trust_threshold(self) -> float:
