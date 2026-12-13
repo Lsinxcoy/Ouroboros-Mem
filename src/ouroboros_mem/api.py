@@ -49,7 +49,9 @@ REFLECT_TEMPLATES = {
     "episode_end": "第 {episode} 轮结束：完成 {done}，未完成 {todo}",
     "consecutive_failures": "连续 {n} 次失败：{cause}，下一步应 {next}",
     "memory_conflict": "记忆冲突：{a} 与 {b} 矛盾，暂按 {prefer} 处理",
-}  # paper:2303.11366 §3
+    # R1 反思规划闭环：跨网规则反思（reflection_loop.py 四探针 findings 文本）
+    "network_synthesis": "跨网反思[{query}]：{findings}（证据 {n} 条）",
+}  # paper:2303.11366 §3; network_synthesis 见 reflect-plan-loop spec R1
 
 # P3-1：程序记忆验证门（`2611.14326` §4.2/§4.3）。论文实测 falsification
 # failures 5.0%、regression damage 1.3%、harmful updates 3.6%；5%/2% 是
@@ -4215,6 +4217,17 @@ class MemoryCore:
         return {"id": r["id"], "status": "written", "count": count + 1,
                 "parents": parents, "authority": r.get("authority"),
                 "tainted": r.get("tainted")}
+
+    def reflect_network(self, query: str, *, session: str = "",
+                        num_reflections: int = 3, top_k: int = 24) -> dict:
+        """R1 委托：规则反思四探针（reflection_loop.reflect_network）。
+
+        槽 ``reflect_network_enabled`` 默认 False，实现全在
+        ``reflection_loop`` 模块，此处只做委托（模块拆分约束见 spec §4 R1）。
+        """
+        from .reflection_loop import reflect_network as _reflect_network
+        return _reflect_network(self, query, session=session,
+                                num_reflections=num_reflections, top_k=top_k)
 
     # ---------------------------------------------------------------- audit
     @property
