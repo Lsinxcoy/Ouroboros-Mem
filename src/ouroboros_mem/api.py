@@ -4235,6 +4235,13 @@ class MemoryCore:
         from .reflection_loop import plan_from_reflections as _plan
         return _plan(self, session, goal=goal, num_plans=num_plans)
 
+    def execute_plan(self, session: str, *, plan_index: int = -1,
+                     max_steps: int | None = None) -> dict:
+        """R4 委托：计划真实落档状态机（槽 ``plan_execute_enabled`` 默认关）。"""
+        from .reflection_loop import execute_plan as _exec
+        return _exec(self, session, plan_index=plan_index,
+                     max_steps=max_steps)
+
     # ---------------------------------------------------------------- audit
     @property
     def trust_threshold(self) -> float:

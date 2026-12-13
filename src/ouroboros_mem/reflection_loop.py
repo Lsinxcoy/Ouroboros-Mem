@@ -326,3 +326,99 @@ def plan_from_reflections(core, session: str, *, goal: str = "",
                     {"goal": plan["goal"], "score": plan["score"],
                      "variant": plan["variant"]})
     return {"status": "planned", "plan": plan}
+
+
+# ------------------------------------------------------------------ R4 execute
+
+def _reflect_version(core, session: str) -> int:
+    """反思版本 = reflective 条总数（单调递增，作重规划变更信号）。"""
+    try:
+        return int(core._store._conn.execute(
+            "SELECT COUNT(*) FROM items WHERE kind='reflective'").fetchone()[0] or 0)
+    except Exception:
+        return 0
+
+
+def _save_plans(core, session: str, plans: list, ws_state: dict) -> None:
+    state = dict(ws_state or {})
+    state["plans"] = plans
+    core.update_working_state(session, state=state)
+
+
+def execute_plan(core, session: str, *, plan_index: int = -1,
+                 max_steps: int | None = None) -> dict:
+    """R4：计划真实落档状态机（2309.02427 §4.6 Execution 段）。
+
+    pending→executing→done；每步 action 写一条 episodic 证据条
+    （“计划执行”前缀标记，structured 带 plan_goal/step），只落 episodic，
+    绝不写 procedure（P8 写入面风险排序）。重规划（P4）：执行期间
+    reflect 版本变化时，只替换 from_step 之后的未完成步，已落档步不重写。
+    槽 ``plan_execute_enabled`` 默认 False。
+    """
+    if not bool(core._slot("plan_execute_enabled", False)):
+        return {"status": "disabled", "actions_taken": 0}
+
+    ws = core.get_working_state(session) or {}
+    state = dict(ws.get("state") or {})
+    plans = list(state.get("plans") or [])
+    if not plans:
+        return {"status": "no_plan", "actions_taken": 0}
+    idx = plan_index if plan_index >= 0 else len(plans) - 1
+    if idx < 0 or idx >= len(plans):
+        return {"status": "no_plan", "actions_taken": 0}
+    plan = dict(plans[idx])
+    actions = list(plan.get("actions") or [])
+    if not actions:
+        return {"status": "no_plan", "actions_taken": 0}
+
+    start = int(plan.get("executed_steps") or 0)
+
+    # P4 重规划：reflect 版本变化 → 剩余步按新反思重生成（已执行步保留）
+    _ver_now = _reflect_version(core, session)
+    _ver_at_plan = int(plan.get("reflect_version") or 0)
+    if start > 0 and _ver_at_plan and _ver_now != _ver_at_plan:
+        rows = core._store._conn.execute(
+            "SELECT content FROM items WHERE kind='reflective' "
+            "ORDER BY created_at DESC LIMIT 5").fetchall()
+        fresh = [str(r[0] or "") for r in rows]
+        replanned = _synthesize_plan(
+            fresh, plan.get("goal", ""), int(plan.get("variant") or 0),
+            len(actions))
+        remaining = list(replanned.get("actions") or [])[start:]
+        actions = actions[:start] + remaining
+        plan["replanned_at"] = core._clock()
+        plan["reflect_version"] = _ver_now
+
+    limit = len(actions) if max_steps is None else min(
+        len(actions), start + int(max_steps))
+    if plan.get("status") != "executing":
+        plan["status"] = "executing"
+        plan.setdefault("reflect_version", _ver_now)
+        plans[idx] = plan
+        _save_plans(core, session, plans, state)
+
+    taken = 0
+    for i in range(start, limit):
+        text = f"计划执行[{plan.get('goal', '')[:40]}] step{i}: {actions[i]}"
+        r = core.write(
+            "episodic", text,
+            {"type": "plan_execution", "trust": 0.8, "session": str(session)},
+            structured={"plan_goal": plan.get("goal", ""), "step": i,
+                        "plan_index": idx},
+        )
+        core._store.log(core._clock(), "plan_execute", str(r.get("id")),
+                        {"session": str(session), "step": i, "plan_index": idx})
+        taken += 1
+
+    executed = limit
+    done = executed >= len(actions)
+    plan["actions"] = actions
+    plan["executed_steps"] = executed
+    plan["status"] = "done" if done else "executing"
+    if done:
+        plan["finished_at"] = core._clock()
+    plans[idx] = plan
+    _save_plans(core, session, plans, state)
+    return {"status": plan["status"], "actions_taken": executed,
+            "plan_goal": plan.get("goal", ""), "plan_index": idx,
+            "actions": actions}
