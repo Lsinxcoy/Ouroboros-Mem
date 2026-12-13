@@ -1,4 +1,10 @@
-"""legacy core ``recall`` 的 5 路无 query RRF。"""
+"""legacy core ``recall`` 的 5 路无 query RRF（视图层，不走 query 相关性）。
+
+G1 契约：meta 恒带 ``view_only=True`` + ``activation.query_ignored=True`` +
+``activation.routes``（与 four_network 对齐，台账侧单列视图行）。
+G2 注：long_term/short_term 两路读 ``items.tier`` 列（取值域 long/short/archived），
+不是 ``memory_tier`` 列（taxonomy 的 long_term/short_term）——双轨已由契约测试钉住。
+"""
 from __future__ import annotations
 
 from ..retrieval import rrf_fuse
@@ -77,6 +83,7 @@ class GlobalRecall:
         return RecallResult(hits=out, meta={
             "mode": "global", "routes": route_meta, "candidates": len(rows),
             "route_weights": list(weights),
+            "view_only": True,
             "actual_source": "global",
-            "activation": {"query_ignored": True},
+            "activation": {"query_ignored": True, "routes": list(ROUTES)},
         })
