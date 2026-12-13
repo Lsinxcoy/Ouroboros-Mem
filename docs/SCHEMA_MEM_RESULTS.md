@@ -701,3 +701,10 @@ execute 证据条的 `structured.goal` 缺失（只在 `plan_goal` 键下）→ 
 深挖又抓到第二个真断点：execute 用 `type="plan_execution"` 写入的条 authority 落 `unknown`（`rules.py authority_of` 三集合都不含该 type），被 `rows_for` 的 safe 过滤（`authority != 'unknown'`）全滤——计划证据永远召不回。修治理层：`plan_execution` 加入 `_INFERRED_TYPES`（系统自生成=推断类，correct use `authority_of` 语义）。
 
 验证：`test_plan_goal_grounding` 绿（证据条 structured.goal 落库 + `matched>=1` + `transform_applied=True`）；全量 **529 passed**。
+
+### 路线②启动（recall_auto_context 开槽攒分布，2026-12-13 晚）
+
+- config 经 `hermes config set memory.ouroboros.recall_auto_context true` 写入（`config.yaml:377`；直接 patch 被 Hermes 安全策略拒绝，走官方 CLI），回读确认。R 四槽（reflect_plan_loop/reflect_network_enabled/plan_enabled/plan_execute_enabled）保持关停、无键。
+- gateway 重启验证：新进程 PID 29456 创建 20:33:16（晚于 config 写入 20:15:41），provider pyc 20:40:37 重生成——新代码确已加载。
+- 重启后首查台账：total 234（重启前 233）、helpful 17（前 16）、mode 仍 recall:by_query 211 + hybrid_v2 23——自动路由五档中普通查询无 goal/session 时落 by_query 兜底是预期行为，需真实流量积累才分流出 goal_directed/state_grounded 行。
+- 后续判据（不变）：helpful ≥20 且 by_actual_source 出现非 by_query 分布稳定后，再开 R 四槽；攒分布期不动生产 config。
