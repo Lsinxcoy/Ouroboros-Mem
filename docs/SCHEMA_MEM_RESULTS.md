@@ -691,3 +691,13 @@ hunt continues; no threshold change, no extra rounds.
 2. 矛盾探针否定判断：2-gram 吞掉「不必」整词，单字否定集在 token 上恒不匹配，改原文子串匹配。
 
 全量：**528 passed, 3 skipped**（基线 516，新增 12 测）。未做（另案）：LLM 版反思/规划；`NETWORKS.experience` 改名对齐 CoALA 判据 1；开槽灰度（`goal_directed grounded` 对照）——生产槽位维持关停，待分布证据再议。
+
+### R4b goal grounding 回填（灰度对照抓到的真断点）
+
+灰度两臂对照（槽关 vs R1–R4 槽开）抓到 `goal_directed` 恒 `goal_no_match` 的真因（与 spec §5 预期一致，真实信号是 `activation.transform_applied`+`matched`，不是我先前写错的 `grounded` 键名）：
+execute 证据条的 `structured.goal` 缺失（只在 `plan_goal` 键下）→ `_goal()` 整串匹配恒空。
+修写入面：证据条 structured 补 `goal=计划.goal`，`goal_directed` 匹配逻辑不变（`goal_directed.py:45`）。
+
+深挖又抓到第二个真断点：execute 用 `type="plan_execution"` 写入的条 authority 落 `unknown`（`rules.py authority_of` 三集合都不含该 type），被 `rows_for` 的 safe 过滤（`authority != 'unknown'`）全滤——计划证据永远召不回。修治理层：`plan_execution` 加入 `_INFERRED_TYPES`（系统自生成=推断类，correct use `authority_of` 语义）。
+
+验证：`test_plan_goal_grounding` 绿（证据条 structured.goal 落库 + `matched>=1` + `transform_applied=True`）；全量 **529 passed**。
