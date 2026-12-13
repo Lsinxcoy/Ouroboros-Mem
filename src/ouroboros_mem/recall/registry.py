@@ -28,6 +28,20 @@ CANONICAL = frozenset({
     "generative", "evidence", "goal_directed", "iterative", "four_network",
 })
 
+# F3 分层（修复方案 2026-12-13 §3）：名字保留、别名兼容，layer 只是契约标注。
+# candidate=独立产生候选；view=无 query 语义的库视图；rerank=只在既有候选集变换；
+# annotate=只贴标签/收集证据；facade=纯门面转发。
+MODE_LAYER = {
+    "by_query": "candidate", "causal": "candidate",
+    "hela": "candidate", "iterative": "candidate",
+    "global": "view", "four_network": "view",
+    "adaptive": "rerank", "beam": "rerank", "decay": "rerank",
+    "diverse": "rerank", "goal_directed": "rerank",
+    "state_grounded": "rerank",
+    "confident": "annotate", "evidence": "annotate",
+    "generative": "annotate", "memory_v2": "facade",
+}
+
 
 def register(cls) -> type:
     name = str(getattr(cls, "name", ""))
@@ -43,6 +57,11 @@ def canonical_mode(mode: str) -> str:
     if key not in CANONICAL:
         raise InvalidPayload(f"unknown recall mode: {mode}")
     return key
+
+
+def mode_layer(mode: str) -> str:
+    """F3: 返回 canonical mode 的分层（别名先解析；未知 mode 抛 InvalidPayload）。"""
+    return MODE_LAYER[canonical_mode(mode)]
 
 
 def get_strategy(mode: str):

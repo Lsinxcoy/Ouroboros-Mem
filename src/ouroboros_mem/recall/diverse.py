@@ -1,4 +1,8 @@
-"""DPP 多样性重排：只重排候选，不前置粗筛。"""
+"""DPP 多样性重排：只重排候选，不前置粗筛。
+
+注：与 ``query(diversity=True)`` 不等价——后者按 violation/conflict/hop 分组后组内 DPP
+（api.py），本 mode 是全池 DPP。两条路径并存，理由见修复方案 §4-F3（强并会改语义）。
+"""
 from __future__ import annotations
 
 from dataclasses import replace

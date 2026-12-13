@@ -30,6 +30,14 @@ def main(argv=None) -> int:
         rep = core.library_health()
         rep["utility_distribution"] = core.utility_distribution()
         rep["recall_mode_stats"] = core.recall_mode_stats()
+        # F3: 按 MODE_LAYER 汇总请求量（只读展示，口径仍为请求 mode）
+        from ouroboros_mem.recall.registry import MODE_LAYER
+        layer_counts: dict[str, int] = {}
+        for mode, row in (rep["recall_mode_stats"].get("by_mode") or {}).items():
+            canon = str(mode).removeprefix("recall:")
+            layer = MODE_LAYER.get(canon, "unknown")
+            layer_counts[layer] = layer_counts.get(layer, 0) + int(row.get("n") or 0)
+        rep["recall_mode_layer_counts"] = layer_counts
     finally:
         core.close()
     text = json.dumps(rep, ensure_ascii=False, indent=2)
