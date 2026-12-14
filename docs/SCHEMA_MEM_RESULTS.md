@@ -759,3 +759,9 @@ W1 真因链（实测）：初版失败非并发本身，是槽位绑定时序�
 - 四槽透传补入 provider（`4aa09ba`）：annotate_fields/causal_edge_gen/trajectory_distill/store_thread_local + parallel_fetch_enabled；生产 config 五键开。
 - 副本同步 `plugins/ouroboros-mem/__init__.py`（09:22:05）。
 - ⚠️ 新代码未加载：当前 gateway PID 55868 创建于 09:14:05，早于副本同步与 config 改动；须再重启 gateway 才生效。待验面：台账三件套、causal 边数、gist 覆盖、蒸馏产物、working_state 行数、parallel_fetch 行为。
+
+### 加载确认（2026-12-14 10:11 新进程）
+
+- 新 gateway PID 55752 创建 10:11:19，晚于副本同步（09:22:05）与 config 五键写入；两副本 diff 一致（COPIES_SYNCED）。
+- 行为面痕迹（只读查生产库）：台账最新行 mode=state_grounded、route_stats 三件套齐（actual_source/degraded/degraded_reason）；gist/evidence_ids 各 3 行（开槽后新写条供给）；reflective 5 条、working_state 3 行、items 507。
+- 未触发项：causal 边 0（强标记+同 session 高重叠条件未出现）、轨迹蒸馏产物待连续回合。观察期继续攒分布，不以单日零值判失效。
