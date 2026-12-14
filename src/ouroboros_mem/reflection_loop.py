@@ -171,6 +171,29 @@ def reflect_network(core, query: str, *, session: str = "",
             "text": (f"{len(high)} 条高重要性记忆收敛于核心：{tops}"),
         })
 
+    # 探针 5（RECURSION 包）：策略面回放——台账 sweep 样本达标才产条；
+    # thin 时如实不产（不拿噪声立论）。受 sweep 槽管控，关时逐字现行。
+    if bool(core._slot("replay_sweep_enabled", False)):
+        try:
+            from .replay import policy_sweep as _sweep
+            sw = _sweep(core)
+            by_mode = sw.get("by_mode") or {}
+            ranked = [(m, v) for m, v in by_mode.items()
+                      if not v.get("thin") and v.get("reward_mean") is not None]
+            if len(ranked) >= 2:
+                ranked.sort(key=lambda kv: -kv[1]["reward_mean"])
+                (m1, v1), (m2, v2) = ranked[0], ranked[1]
+                findings.append({
+                    "kind": "policy_sweep",
+                    "text": (f"策略面回放：{m1} 档 helpful 率 {v1['reward_mean']:.2f} "
+                             f"(n={v1['labeled']}) 优于 {m2} 的 "
+                             f"{v2['reward_mean']:.2f} (n={v2['labeled']})。"),
+                })
+                sweep_n = int(v1.get("labeled") or 0) + int(v2.get("labeled") or 0)
+                findings[-1]["sweep_n"] = sweep_n
+        except Exception:  # noqa: BLE001 — 探针失败不阻断其余四探针
+            pass
+
     if not findings:
         findings.append({
             "kind": "single",
@@ -311,6 +334,32 @@ def plan_from_reflections(core, session: str, *, goal: str = "",
 
     best = max(proposals, key=_score)
     plan = dict(best)
+    # RECURSION 包建议通道：sweep 显著占优（样本>=20 且 reward 差 >=0.15，
+    # 工程阈值、非论文判据，structured 明标来源）→ 计划首步加模式切换建议条；
+    # 只写文本不自动改槽位（部署走人审+生产 config，与全档投产纪律一致）。
+    if bool(core._slot("replay_sweep_enabled", False)):
+        try:
+            from .replay import policy_sweep as _sweep
+            sw = _sweep(core)
+            by_mode = sw.get("by_mode") or {}
+            ranked = [(m, v) for m, v in by_mode.items()
+                      if not v.get("thin") and v.get("reward_mean") is not None]
+            if len(ranked) >= 2:
+                ranked.sort(key=lambda kv: -kv[1]["reward_mean"])
+                (m1, v1), (m2, v2) = ranked[0], ranked[1]
+                if float(v1["reward_mean"]) - float(v2["reward_mean"]) >= 0.15:
+                    plan["actions"] = [
+                        f"切换默认模式至 {m1}（依据台账回放 sweep："
+                        f"{m1} helpful 率 {v1['reward_mean']:.2f} n={v1['labeled']}，"
+                        f"优于 {m2} {v2['reward_mean']:.2f} n={v2['labeled']}）"
+                    ] + list(plan.get("actions") or [])
+                    plan["sweep_suggestion"] = {
+                        "threshold_source": "engineering",
+                        "winner": m1, "runner_up": m2,
+                        "delta": round(float(v1["reward_mean"]) - float(v2["reward_mean"]), 4),
+                    }
+        except Exception:  # noqa: BLE001 — 建议通道失败不阻断计划落盘
+            pass
     plan["status"] = "pending"
     plan["from_step"] = int(ws.get("step") or 0)
     plan["created_at"] = core._clock()
@@ -398,17 +447,22 @@ def execute_plan(core, session: str, *, plan_index: int = -1,
         _save_plans(core, session, plans, state)
 
     taken = 0
-    for i in range(start, limit):
-        text = f"计划执行[{plan.get('goal', '')[:40]}] step{i}: {actions[i]}"
-        r = core.write(
-            "episodic", text,
-            {"type": "plan_execution", "trust": 0.8, "session": str(session)},
-            structured={"plan_goal": plan.get("goal", ""), "step": i,
-                        "plan_index": idx, "goal": plan.get("goal", "")},
-        )
-        core._store.log(core._clock(), "plan_execute", str(r.get("id")),
-                        {"session": str(session), "step": i, "plan_index": idx})
-        taken += 1
+    # RECURSION 包：计划执行上下文——期间任何 record 行 parent_id 指向本计划；
+    # 确定性 id 纯函数算出（session+index+reflect 版本），重跑同计划同 id。
+    from .measure import plan_context as _plan_ctx
+    _plan_id = f"PLAN:{session}:{idx}:v{_ver_now}"
+    with _plan_ctx(_plan_id):
+        for i in range(start, limit):
+            text = f"计划执行[{plan.get('goal', '')[:40]}] step{i}: {actions[i]}"
+            r = core.write(
+                "episodic", text,
+                {"type": "plan_execution", "trust": 0.8, "session": str(session)},
+                structured={"plan_goal": plan.get("goal", ""), "step": i,
+                            "plan_index": idx, "goal": plan.get("goal", "")},
+            )
+            core._store.log(core._clock(), "plan_execute", str(r.get("id")),
+                            {"session": str(session), "step": i, "plan_index": idx})
+            taken += 1
 
     executed = limit
     done = executed >= len(actions)

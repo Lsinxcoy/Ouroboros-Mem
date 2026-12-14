@@ -16,6 +16,24 @@ from .errors import InvalidPayload
 
 _EVENTS_ON = ContextVar("ouroboros_recall_events", default=True)
 
+# RECURSION 包（Dream-RSI 方向三）：计划执行期上下文——execute_plan 期间的
+# record 行 parent_id 指向确定性计划 id；上下文外恒 None（不冒充 session 血缘）。
+_PLAN_CTX: ContextVar[str | None] = ContextVar("ouroboros_current_plan", default=None)
+
+
+def current_plan_id() -> str | None:
+    return _PLAN_CTX.get()
+
+
+@contextmanager
+def plan_context(plan_id):
+    """计划执行上下文：作用域内 record 的 parent_id = plan_id。"""
+    token = _PLAN_CTX.set(str(plan_id) if plan_id else None)
+    try:
+        yield
+    finally:
+        _PLAN_CTX.reset(token)
+
 
 def events_enabled() -> bool:
     return bool(_EVENTS_ON.get())
@@ -61,6 +79,8 @@ class RecallLedger:
                policy_id: str | None = None) -> str:
         q = str(query or "")[:500]
         zr = bool(len(selected_ids) == 0 if zero_result is None else zero_result)
+        # RECURSION 包：显式 parent 优先，缺省读计划执行上下文（无上下文为 None）
+        _parent = parent_id if parent_id is not None else _PLAN_CTX.get()
         self._conn.execute(
             """INSERT INTO recall_events
                (recall_id, ts, query, query_hash, mode, scope, k, n_hits,
@@ -76,7 +96,7 @@ class RecallLedger:
              1 if zr else 0, None if budget_used is None else int(budget_used),
              int(dropped), 1 if skipped else 0,
              _json(route_stats) if route_stats is not None else None,
-             None if parent_id is None else str(parent_id),
+             None if _parent is None else str(_parent),
              None if policy_id is None else str(policy_id),
              float(ts)),
         )
