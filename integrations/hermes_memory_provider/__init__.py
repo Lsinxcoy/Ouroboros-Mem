@@ -140,7 +140,10 @@ class OuroborosMemoryProvider:
         for _key in ("write_admission_enabled", "utility_in_ranking",
                      "recall_auto_context", "reflect_plan_loop",
                      "reflect_network_enabled", "plan_enabled",
-                     "plan_execute_enabled", "ws_touch_on_turn"):
+                     "plan_execute_enabled", "ws_touch_on_turn",
+                     "annotate_fields", "causal_edge_gen",
+                     "trajectory_distill", "store_thread_local",
+                     "parallel_fetch_enabled"):
             if _as_bool(_cfg(config, _key, "", False)):
                 self._slot_config[_key] = True
         self._core = MemoryCore(
