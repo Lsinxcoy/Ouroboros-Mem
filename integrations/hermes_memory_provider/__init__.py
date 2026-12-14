@@ -222,7 +222,16 @@ class OuroborosMemoryProvider:
             try:
                 from .openai_embedder import OpenAIEmbedder
             except ImportError:
-                from integrations.embeddings import OpenAIEmbedder
+                # The plugin is loaded without a package context in production
+                # (relative import fails) and `integrations` is not on sys.path,
+                # so load the sibling module by its file path instead.
+                _sibling = Path(__file__).resolve().parent / "openai_embedder.py"
+                _spec = importlib.util.spec_from_file_location(
+                    "_ouroboros_openai_embedder", _sibling
+                )
+                _mod = importlib.util.module_from_spec(_spec)
+                _spec.loader.exec_module(_mod)
+                OpenAIEmbedder = _mod.OpenAIEmbedder
             return OpenAIEmbedder(
                 base_url=str(_cfg(config, "embed_base_url",
                                   "OURO_MEM_EMBED_BASE_URL",
