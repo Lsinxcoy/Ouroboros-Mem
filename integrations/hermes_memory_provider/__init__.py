@@ -103,10 +103,32 @@ class OuroborosMemoryProvider:
         return "ouroboros-mem"
 
     def is_available(self) -> bool:
-        return importlib.util.find_spec("ouroboros_mem") is not None
+        if importlib.util.find_spec("ouroboros_mem") is not None:
+            return True
+        return importlib.util.find_spec("ouroboros_mem_rust") is not None
 
     def initialize(self, session_id: str, **kwargs) -> None:
-        from ouroboros_mem import MemoryCore
+        _engine = str(os.environ.get("OURO_MEM_ENGINE", "python") or "python").strip().lower()
+        self._engine = _engine
+        _RustCore = None
+        if _engine == "rust":
+            try:
+                import sys as _sys
+                from pathlib import Path as _P
+                _here = str(_P(__file__).resolve().parent)
+                _sub = str(_P(__file__).resolve().parent / "rust_engine")
+                for _cand in (_sub, _here):
+                    if _cand not in _sys.path:
+                        _sys.path.insert(0, _cand)
+                from ouroboros_mem_rust import MemoryCore as _RustCore
+            except Exception as _ex:
+                logger.debug("ouroboros rust bridge unavailable, fallback python: %s", _ex)
+                _RustCore = None
+                self._engine = "python"
+        if _RustCore is not None:
+            MemoryCore = _RustCore
+        else:
+            from ouroboros_mem import MemoryCore
 
         self._session_id = session_id
         self._home = Path(
@@ -146,11 +168,26 @@ class OuroborosMemoryProvider:
                      "parallel_fetch_enabled"):
             if _as_bool(_cfg(config, _key, "", False)):
                 self._slot_config[_key] = True
-        self._core = MemoryCore(
-            str(self._db_path), embedder=self._embedder,
-            config={"intelligence_enabled": bool(self._use_hybrid_v2),
-                    **self._slot_config},
-        )
+        if getattr(self, "_engine", "python") == "rust":
+            _ec = None
+            if self._use_hybrid_v2 and self._embedder is not None:
+                _ec = {
+                    "model": str(getattr(self._embedder.spec, "model_id", "") or ""),
+                    "base_url": str(getattr(self._embedder, "base_url", "") or "http://127.0.0.1:11434/v1"),
+                    "dim": int(getattr(self._embedder.spec, "dim", 384) or 384),
+                }
+            self._core = MemoryCore(
+                str(self._db_path),
+                config={"intelligence_enabled": bool(self._use_hybrid_v2),
+                        **self._slot_config},
+                embedder_config=_ec,
+            )
+        else:
+            self._core = MemoryCore(
+                str(self._db_path), embedder=self._embedder,
+                config={"intelligence_enabled": bool(self._use_hybrid_v2),
+                        **self._slot_config},
+            )
         self._primary = str(kwargs.get("agent_context") or "primary") == "primary"
         self._user_char_limit = int(
             os.environ.get("OURO_MEM_USER_CHAR_LIMIT", "1375")
@@ -457,8 +494,11 @@ class OuroborosMemoryProvider:
                     _sess = str(session_id or getattr(self, "_session_id", "") or "")
                     _ws = None
                     try:
-                        from ouroboros_mem.working_state import get as _ws_get
-                        _ws = _ws_get(core, _sess) if _sess else None
+                        if getattr(self, "_engine", "python") == "rust":
+                            _ws = core.get_working_state(_sess) if _sess else None
+                        else:
+                            from ouroboros_mem.working_state import get as _ws_get
+                            _ws = _ws_get(core, _sess) if _sess else None
                     except Exception:
                         _ws = None
                     _ctx_kw = {"mode": None, "session": _sess}
