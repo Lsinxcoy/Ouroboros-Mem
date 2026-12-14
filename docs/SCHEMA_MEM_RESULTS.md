@@ -765,3 +765,13 @@ W1 真因链（实测）：初版失败非并发本身，是槽位绑定时序�
 - 新 gateway PID 55752 创建 10:11:19，晚于副本同步（09:22:05）与 config 五键写入；两副本 diff 一致（COPIES_SYNCED）。
 - 行为面痕迹（只读查生产库）：台账最新行 mode=state_grounded、route_stats 三件套齐（actual_source/degraded/degraded_reason）；gist/evidence_ids 各 3 行（开槽后新写条供给）；reflective 5 条、working_state 3 行、items 507。
 - 未触发项：causal 边 0（强标记+同 session 高重叠条件未出现）、轨迹蒸馏产物待连续回合。观察期继续攒分布，不以单日零值判失效。
+
+### Dream-RSI 三方向落地（2026-12-14，spec `docs/DREAM_RSI_APPLY_PLAN.md`）
+
+| 包 | 内容 | 提交 |
+|---|---|---|
+| TREE | recall_events 加 parent_id/policy_id 两列（纯增量）+ 幂等迁移（store 既有先例）+ record/_record_event 透传 + 策略快照纯函数 | `f5a43e0` |
+| DREAMING | `replay.py policy_sweep` 只读聚合（reward=helpful 口径、used_ratio 稠密代理、thin>=20 门、unparsed 披露）+ 周报脚本 | `901ae8d` |
+| RECURSION | execute 期 `plan_context` 上下文写真 parent（确定性 id）+ reflect 第五探针（策略面）+ plan 建议通道（工程阈值明标、不自动改槽，五键部署仍人审） | `2d126d1` |
+
+全量：**568 passed, 3 skipped**（基线 557，新增 11 测：tree 3 + sweep 4 + recursion 4）。未做：生产开 replay_sweep（待台账异质性攒够后另行拍板）、策略自动上线（资格条件见对话判定：样本与标签密度达标前不自动化）。
