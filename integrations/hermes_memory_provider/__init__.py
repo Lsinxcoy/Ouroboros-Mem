@@ -108,7 +108,7 @@ class OuroborosMemoryProvider:
         return importlib.util.find_spec("ouroboros_mem_rust") is not None
 
     def initialize(self, session_id: str, **kwargs) -> None:
-        _engine = str(os.environ.get("OURO_MEM_ENGINE", "python") or "python").strip().lower()
+        _engine = str(os.environ.get("OURO_MEM_ENGINE") or _cfg(config, "engine", "OURO_MEM_ENGINE", "python") or "python").strip().lower()
         self._engine = _engine
         _RustCore = None
         if _engine == "rust":
