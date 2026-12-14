@@ -237,6 +237,14 @@ class Store:
         if ecols and "skipped" not in ecols:
             self._conn.execute(
                 "ALTER TABLE recall_events ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0")
+        # TREE 包（Dream-RSI 方向一）：parent_id/policy_id 增量列，幂等补列。
+        if ecols:
+            if "parent_id" not in ecols:
+                self._conn.execute(
+                    "ALTER TABLE recall_events ADD COLUMN parent_id TEXT")
+            if "policy_id" not in ecols:
+                self._conn.execute(
+                    "ALTER TABLE recall_events ADD COLUMN policy_id TEXT")
         self._commit()
 
     # ---- 读取 ----

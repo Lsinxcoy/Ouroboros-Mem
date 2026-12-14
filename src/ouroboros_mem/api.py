@@ -3344,14 +3344,25 @@ class MemoryCore:
         kwargs["return_meta"] = True
         return self.query(q, **kwargs)
 
+    def _policy_snapshot(self, mode: str) -> str:
+        """TREE 包：策略快照串（纯函数，只读现行槽位，确定性口径）。"""
+        return (f"{mode}|iter={int(self._slot('iterative_long_min', 8) or 8)}"
+                f"|auto={1 if self._slot('recall_auto_context', False) else 0}")
+
     def _record_event(self, q: str, k: int, out: list[dict], mode: str,
                       *, scope: str | None = None,
                       route_stats: dict | None = None,
                       budget_used: int | None = None,
-                      dropped: int = 0) -> str | None:
+                      dropped: int = 0,
+                      parent_id: str | None = None,
+                      policy_id: str | None = None) -> str | None:
         """Record one wrapper-level event; never break the query path."""
         if not bool(self._slot("recall_events", True)) or not events_enabled():
             return None
+        # TREE 包：policy_id 缺省组装快照串（显式传入优先）；parent_id 恒缺省 NULL，
+        # 真血缘只由 RECURSION 包计划执行上下文写入。
+        if policy_id is None:
+            policy_id = self._policy_snapshot(str(mode))
         now = self._clock()
         rid = f"Q-{int(now)}-{uuid.uuid4().hex[:6]}"
         ids = [h["item"]["id"] for h in out]
@@ -3361,7 +3372,8 @@ class MemoryCore:
                 k=int(k), n_hits=len(out), selected_ids=ids,
                 scores=[round(float(h.get("score", 0.0)), 6) for h in out],
                 zero_result=(len(out) == 0), budget_used=budget_used,
-                dropped=dropped, route_stats=route_stats)
+                dropped=dropped, route_stats=route_stats,
+                parent_id=parent_id, policy_id=policy_id)
         except Exception as ex:  # noqa: BLE001 — measurement fail-open
             try:
                 self.record_effect("recall.event", None,

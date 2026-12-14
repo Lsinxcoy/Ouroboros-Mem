@@ -56,15 +56,18 @@ class RecallLedger:
                budget_used: int | None = None,
                dropped: int = 0,
                skipped: bool = False,
-               route_stats: dict | None = None) -> str:
+               route_stats: dict | None = None,
+               parent_id: str | None = None,
+               policy_id: str | None = None) -> str:
         q = str(query or "")[:500]
         zr = bool(len(selected_ids) == 0 if zero_result is None else zero_result)
         self._conn.execute(
             """INSERT INTO recall_events
                (recall_id, ts, query, query_hash, mode, scope, k, n_hits,
                 selected_ids, scores, used_ids, zero_result, budget_used,
-                dropped_for_budget, skipped, route_stats, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                dropped_for_budget, skipped, route_stats, parent_id, policy_id,
+                created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (str(recall_id), float(ts), q,
              hashlib.sha256(q.encode("utf-8")).hexdigest()[:16],
              str(mode or "query"), scope, int(k), int(n_hits),
@@ -73,6 +76,8 @@ class RecallLedger:
              1 if zr else 0, None if budget_used is None else int(budget_used),
              int(dropped), 1 if skipped else 0,
              _json(route_stats) if route_stats is not None else None,
+             None if parent_id is None else str(parent_id),
+             None if policy_id is None else str(policy_id),
              float(ts)),
         )
         self._store._commit()

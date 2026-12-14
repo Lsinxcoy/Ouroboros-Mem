@@ -175,6 +175,8 @@ CREATE TABLE IF NOT EXISTS recall_events (
   dropped_for_budget INTEGER NOT NULL DEFAULT 0,
   skipped            INTEGER NOT NULL DEFAULT 0,
   route_stats        TEXT,
+  parent_id          TEXT,
+  policy_id          TEXT,
   later_effect       REAL,
   effect_status      TEXT,
   created_at         REAL NOT NULL
