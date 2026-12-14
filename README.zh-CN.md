@@ -233,7 +233,7 @@ src/ouroboros_mem/
   rest.py             loopback REST API
 integrations/embeddings/  可选 OpenAI-compatible embedder（宿主侧）
 scripts/bench_standard.py 标准 LoCoMo/LongMemEval 基准
-tests/                557 项测试
+tests/                568 项测试
 assets/               hero、architecture、social preview
 ```
 
