@@ -752,3 +752,10 @@ W1 真因链（实测）：初版失败非并发本身，是槽位绑定时序�
 全量：**557 passed, 3 skipped**（基线 538，新增 19 测）。未做：生产库迁移脚本执行（待拍板）、
 新槽开进生产（annotate_fields/causal_edge_gen/trajectory_distill/store_thread_local 均默认关）、
 #10 schema 判门通道重选（另行立项）。
+
+### W1–W7 生产启用（2026-12-14，用户拍板"直接开、同步观察"）
+
+- 生产库迁移 `scripts/migrate_network_name.py` 已执行：18 条 experience→working，`.bak` 已留，库 498→501（迁移后新增条目按新口径）。
+- 四槽透传补入 provider（`4aa09ba`）：annotate_fields/causal_edge_gen/trajectory_distill/store_thread_local + parallel_fetch_enabled；生产 config 五键开。
+- 副本同步 `plugins/ouroboros-mem/__init__.py`（09:22:05）。
+- ⚠️ 新代码未加载：当前 gateway PID 55868 创建于 09:14:05，早于副本同步与 config 改动；须再重启 gateway 才生效。待验面：台账三件套、causal 边数、gist 覆盖、蒸馏产物、working_state 行数、parallel_fetch 行为。
