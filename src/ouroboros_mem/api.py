@@ -4362,6 +4362,12 @@ class MemoryCore:
         return _exec(self, session, plan_index=plan_index,
                      max_steps=max_steps)
 
+    def replay_sweep(self, *, since: float | None = None,
+                     limit: int = 5000) -> dict:
+        """DREAMING 委托：台账离线回放聚合（槽 ``replay_sweep_enabled`` 默认关，只读）。"""
+        from .replay import policy_sweep as _sweep
+        return _sweep(self, since=since, limit=limit)
+
     def distill_trajectories(self, session: str) -> dict:
         """W4 委托：轨迹蒸馏（槽 ``trajectory_distill`` 默认关）。"""
         from .distill import distill_trajectories as _distill
