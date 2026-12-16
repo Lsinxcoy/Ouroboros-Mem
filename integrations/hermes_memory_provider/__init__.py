@@ -531,7 +531,12 @@ class OuroborosMemoryProvider:
                               if isinstance(h, dict) and h.get("item")]
                 core.attribute_recall(recall_id, _delivered)
                 # W4 (spec §11): 暂存本轮投递，sync_turn 回合结束时回填效用。
-                self._pending_utility = (str(recall_id), list(_delivered))
+                # (queue, 2026-12-15: 单槽会被同轮多次 prefetch 覆盖，前份永失回填)
+                _q = getattr(self, "_pending_utility", None)
+                if not isinstance(_q, list):
+                    _q = []
+                _q.append((str(recall_id), list(_delivered)))
+                self._pending_utility = _q
         except Exception as exc:  # noqa: BLE001 — fail-open is the provider contract
             logger.debug("ouroboros prefetch failed: %s", exc)
             self._last_recall_count = None
@@ -587,13 +592,15 @@ class OuroborosMemoryProvider:
             return
         session = str(session_id or self._session_id or "")
         # W4 (spec §11): 回合结束回填上一轮投递效用（fail-open，不阻断写回合）。
+        # (queue, 2026-12-15: 旧单槽 tuple 兼容；队列排空全部回填再清空)
         _pend = getattr(self, "_pending_utility", None)
         if _pend:
             try:
-                _rid, _ids = _pend
-                if _rid and _ids:
-                    core.record_utility(list(_ids), helpful=True,
-                                        query_id=str(_rid))
+                _items = [_pend] if isinstance(_pend, tuple) else list(_pend)
+                for _rid, _ids in _items:
+                    if _rid and _ids:
+                        core.record_utility(list(_ids), helpful=True,
+                                            query_id=str(_rid))
             except Exception:  # noqa: BLE001 — measurement must not break turns
                 pass
             self._pending_utility = None
@@ -662,7 +669,6 @@ class OuroborosMemoryProvider:
                     written_ids.append(result["id"])
             except Exception as exc:  # noqa: BLE001 — turn writes must not break Hermes
                 failed += 1
-                logger.debug("ouroboros sync_turn write failed: %s", exc)
         if written_ids:
             self._index_ids(written_ids)
         self._record(
