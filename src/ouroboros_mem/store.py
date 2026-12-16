@@ -389,18 +389,25 @@ class Store:
         return [r[0] for r in rows]
 
     def consumed_ids(self, query_id: str) -> set[str]:
-        """P1-3：该次检索实际交付的 id 集合（从 audit consume 行读回）。"""
-        row = self._conn.execute(
+        """P1-3：该次检索实际交付的 id 集合（从 audit consume 行读回）。
+
+        并集口径（2026-12-15）：同 query_id 可有多行 consume（宽 query() +
+        窄策略），只取最新一行会让窄行盖掉宽行、交付集消失——改全部并集。
+        """
+        rows = self._conn.execute(
             "SELECT detail FROM audit WHERE action='consume' "
-            "AND json_extract(detail,'$.query_id')=? ORDER BY ts DESC LIMIT 1",
-            (str(query_id),)).fetchone()
-        if not row or not row["detail"]:
-            return set()
-        try:
-            data = json.loads(row["detail"])
-        except (json.JSONDecodeError, TypeError):
-            return set()
-        return {str(x) for x in (data.get("ids") or [])}
+            "AND json_extract(detail,'$.query_id')=? ORDER BY ts ASC",
+            (str(query_id),)).fetchall()
+        out: set[str] = set()
+        for row in rows:
+            if not row or not row["detail"]:
+                continue
+            try:
+                data = json.loads(row["detail"])
+            except (json.JSONDecodeError, TypeError):
+                continue
+            out.update(str(x) for x in (data.get("ids") or []))
+        return out
 
     def by_entity(self, entity: str, window: int | None = None) -> list[dict]:
         """同 entity 的条目，最近优先。
