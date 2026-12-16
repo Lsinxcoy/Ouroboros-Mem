@@ -245,6 +245,11 @@ results are a full-length, duplicate-free subset of the serial result, order
 free) — never error occurrence, exception-class allowlists, or strict order
 equality, because timing and failure modes vary by runtime load and CPython version.
 
+Rust-port parity: the Rust port (`E:/Ouroboros Mem pro`, PyO3 bridge) is checked
+against this Python reference by `tests/parity_*.py` — each copies the DB twice
+and calls the same method on both cores, comparing returned keys/ids/counts
+(readonly 24, query 7, write-mutation 7, maintenance 8, C-group 52; all green).
+
 ```text
 570 collected (567 passed, 3 skipped, 1 xpassed)
 ```
@@ -269,6 +274,7 @@ src/ouroboros_mem/
 integrations/embeddings/  optional OpenAI-compatible embedder (host-side)
 scripts/bench_standard.py standard LoCoMo/LongMemEval benchmark
 tests/                570 tests
+tests/parity_*.py     Rust-port parity probes (dual-copy, side-by-side compare)
 assets/               hero, architecture, social preview
 ```
 
