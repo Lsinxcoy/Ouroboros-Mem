@@ -133,6 +133,9 @@ def main():
     rs = load_rs_bridge(args.bridge_dir, rs_db)
     pc = PyCore(py_db)
 
+    Q = "母巢端口是多少"
+    QUERY_METHODS = ["query_ex", "query_hybrid", "query_hybrid_meta", "query_expanded",
+                     "query_fused", "query_diverse", "query_zones", "assemble_context"]
     print(f"parity probe: db={args.db} bridge={args.bridge_dir} tmp={tmp}")
     fails = 0
     for name in [m for m in args.methods.split(",") if m]:
@@ -161,6 +164,27 @@ def main():
                 a, b = rs.jobs_stats(), pc.jobs_stats()
             elif name == "chunks":
                 a, b = rs.chunks(), pc.chunks()
+            elif name == "query_ex":
+                a, b = rs.query_ex(Q, 8), pc.query_ex(Q, k=8)
+            elif name == "query_hybrid":
+                a, b = rs.query_hybrid(Q, 8), pc.query_hybrid(Q, k=8)
+            elif name == "query_hybrid_meta":
+                rm = rs.query_hybrid(Q, 8, return_meta=True)
+                rm_py = pc.query_hybrid(Q, k=8, return_meta=True)
+                a = rm.get("hits") if isinstance(rm, dict) else rm
+                b = rm_py.get("hits") if isinstance(rm_py, dict) else rm_py
+            elif name == "query_expanded":
+                a, b = rs.query_expanded(Q, 8), pc.query_expanded(Q, k=8)
+            elif name == "query_fused":
+                a, b = rs.query_fused(Q, ("item", "chunk"), 8), pc.query_fused(Q, ("item", "chunk"), k=8)
+            elif name == "query_diverse":
+                a, b = rs.query_diverse(Q, 8), pc.query_diverse(Q, k=8)
+            elif name == "query_zones":
+                a, b = rs.query_zones(Q, 8), pc.query_zones(Q, k=8)
+            elif name == "assemble_context":
+                a, b = rs.assemble_context(Q, budget_tokens=1000), pc.assemble_context(Q, budget_tokens=1000)
+                a = a.get("hits", []) if isinstance(a, dict) else a
+                b = b.get("hits", []) if isinstance(b, dict) else b
             elif name == "verify_provenance":
                 a, b = rs.verify_provenance(), pc.verify_provenance()
             else:
