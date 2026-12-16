@@ -7,6 +7,10 @@ This ledger deliberately stores only fields that callers can fill, and keeps
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 import json
 import math
 import time
@@ -75,8 +79,8 @@ class EffectLedger:
             d = dict(row)
             try:
                 d["detail"] = json.loads(d["detail"]) if d.get("detail") else None
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _ex:
+                logger.debug("effect detail json decode failed, keeping raw: %r", _ex)
             out.append(d)
         return out
 

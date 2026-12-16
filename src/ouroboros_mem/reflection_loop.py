@@ -9,7 +9,10 @@
 """
 from __future__ import annotations
 
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 from collections import Counter
 
 from .retrieval import effective_importance
@@ -191,8 +194,8 @@ def reflect_network(core, query: str, *, session: str = "",
                 })
                 sweep_n = int(v1.get("labeled") or 0) + int(v2.get("labeled") or 0)
                 findings[-1]["sweep_n"] = sweep_n
-        except Exception:  # noqa: BLE001 — 探针失败不阻断其余四探针
-            pass
+        except Exception as _ex:  # noqa: BLE001 — 探针失败不阻断其余四探针
+            logger.debug("reflect sweep probe failed: %r", _ex)
 
     if not findings:
         findings.append({
@@ -319,8 +322,8 @@ def plan_from_reflections(core, session: str, *, goal: str = "",
             evidence_n += int(core._store._conn.execute(
                 "SELECT COUNT(*) FROM refs WHERE from_id=? AND relation='cites'",
                 (rid,)).fetchone()[0] or 0)
-        except Exception:
-            pass
+        except Exception as _ex:
+            logger.debug("plan evidence count failed: %r", _ex)
 
     proposals = [_synthesize_plan(reflections, goal, v, evidence_n)
                  for v in range(max(1, num_plans))]
@@ -358,8 +361,8 @@ def plan_from_reflections(core, session: str, *, goal: str = "",
                         "winner": m1, "runner_up": m2,
                         "delta": round(float(v1["reward_mean"]) - float(v2["reward_mean"]), 4),
                     }
-        except Exception:  # noqa: BLE001 — 建议通道失败不阻断计划落盘
-            pass
+        except Exception as _ex:  # noqa: BLE001 — 建议通道失败不阻断计划落盘
+            logger.debug("plan sweep suggestion failed: %r", _ex)
     plan["status"] = "pending"
     plan["from_step"] = int(ws.get("step") or 0)
     plan["created_at"] = core._clock()

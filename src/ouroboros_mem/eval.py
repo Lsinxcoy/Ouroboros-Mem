@@ -6,6 +6,10 @@
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 class Clock:
     def __init__(self, t: float = 1000.0) -> None:
@@ -314,17 +318,17 @@ def run_memory_benchmark() -> dict:
     finally:
         try:
             core._store._conn.close()
-        except Exception:
-            pass
+        except Exception as _ex:
+            logger.debug("eval conn close failed (ignored): %r", _ex)
         for name in ("", "-wal", "-shm"):
             try:
                 os.remove(db + name)
-            except OSError:
-                pass
+            except OSError as _ex:
+                logger.debug("eval cleanup rmdir/remove failed (ignored): %r", _ex)
         try:
             os.rmdir(tmp)
-        except OSError:
-            pass
+        except OSError as _ex:
+            logger.debug("eval cleanup rmdir/remove failed (ignored): %r", _ex)
 
 
 def _depth_case(relation: str) -> dict:
@@ -352,8 +356,8 @@ def _depth_case(relation: str) -> dict:
 def _depth_close(core):
     try:
         core._store._conn.close()
-    except Exception:
-        pass
+    except Exception as _ex:
+        logger.debug("eval conn close failed (ignored): %r", _ex)
 
 
 def _run_depth_cell(relation: str, regime: str, split: str, repeat: int) -> dict:
@@ -415,12 +419,12 @@ def _run_depth_cell(relation: str, regime: str, split: str, repeat: int) -> dict
         for name in ("", "-wal", "-shm"):
             try:
                 os.remove(db + name)
-            except OSError:
-                pass
+            except OSError as _ex:
+                logger.debug("eval cleanup rmdir/remove failed (ignored): %r", _ex)
         try:
             os.rmdir(tmp)
-        except OSError:
-            pass
+        except OSError as _ex:
+            logger.debug("eval cleanup rmdir/remove failed (ignored): %r", _ex)
 
 
 def run_depth_suite(relations=("complementary", "nuanced", "contradictory"),
@@ -553,12 +557,12 @@ def run_depth_from_records(records: list[dict], *, k: int = 8) -> dict:
         for name in ("", "-wal", "-shm"):
             try:
                 os.remove(db + name)
-            except OSError:
-                pass
+            except OSError as _ex:
+                logger.debug("eval cleanup rmdir/remove failed (ignored): %r", _ex)
         try:
             os.rmdir(tmp)
-        except OSError:
-            pass
+        except OSError as _ex:
+            logger.debug("eval cleanup rmdir/remove failed (ignored): %r", _ex)
 
 
 def _trace_outcome(rec: dict) -> int | None:
@@ -760,17 +764,17 @@ def run_depth_benchmark() -> dict:
     finally:
         try:
             core._store._conn.close()
-        except Exception:
-            pass
+        except Exception as _ex:
+            logger.debug("eval conn close failed (ignored): %r", _ex)
         for name in ("", "-wal", "-shm"):
             try:
                 os.remove(db + name)
-            except OSError:
-                pass
+            except OSError as _ex:
+                logger.debug("eval cleanup rmdir/remove failed (ignored): %r", _ex)
         try:
             os.rmdir(tmp)
-        except OSError:
-            pass
+        except OSError as _ex:
+            logger.debug("eval cleanup rmdir/remove failed (ignored): %r", _ex)
 
 
 def run_dose_curve(levels=(0, 12, 19, 47, 191), *, repeats: int = 2) -> dict:
@@ -814,17 +818,17 @@ def run_dose_curve(levels=(0, 12, 19, 47, 191), *, repeats: int = 2) -> dict:
             finally:
                 try:
                     core._store._conn.close()
-                except Exception:
-                    pass
+                except Exception as _ex:
+                    logger.debug("eval conn close failed (ignored): %r", _ex)
                 for name in ("", "-wal", "-shm"):
                     try:
                         os.remove(db + name)
-                    except OSError:
-                        pass
+                    except OSError as _ex:
+                        logger.debug("eval cleanup remove failed (ignored): %r", _ex)
                 try:
                     os.rmdir(tmp)
-                except OSError:
-                    pass
+                except OSError as _ex:
+                    logger.debug("eval cleanup rmdir/remove failed (ignored): %r", _ex)
         points.append({"n": n, "runs": runs,
                        "hit": all(x["hit"] for x in runs),
                        "kept": all(x["kept"] for x in runs),

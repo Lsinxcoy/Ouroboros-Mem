@@ -7,6 +7,10 @@ that a host can call at prefetch / turn end / session end.
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 NO_RETRIEVE_PATTERNS = ("你好", "谢谢", "在吗", "收到", "ok", "继续")
 RETRIEVE_PATTERNS = ("之前", "上次", "记得", "历史", "偏好", "我说过", "recall")
 
@@ -95,8 +99,8 @@ class MemoryProvider:
                 if _rid and _ids:
                     self.core.record_utility(list(_ids), helpful=True,
                                              query_id=str(_rid))
-            except Exception:  # noqa: BLE001 — 回填是测量，不阻断回合
-                pass
+            except Exception as _ex:  # noqa: BLE001 — 回填是测量，不阻断回合
+                logger.debug("utility backfill failed (%s): %r", _pend[0] if _pend else None, _ex)
             self._pending_utility = None
         if self.extractor is not None:
             return self.core.ingest_turn(
@@ -134,6 +138,6 @@ class MemoryProvider:
                                         execution_mode="lifecycle",
                                         effect_status="exception",
                                         detail={"error": f"{type(ex).__name__}: {ex}"})
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("session_end effect record failed: %r", _ex)
             return {"ok": False, "error": f"{type(ex).__name__}: {ex}"}

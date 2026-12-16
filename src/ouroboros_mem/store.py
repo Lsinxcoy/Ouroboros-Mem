@@ -1,12 +1,15 @@
 """SQLite 存储层（唯一持有连接的地方，不对外导出）。"""
 import json
 import hashlib
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
 
 from .schema import DDL
 from .hash import content_hash
+
+logger = logging.getLogger(__name__)
 
 
 # Hebbian 边权参数（`2604.16839` §4.1：η=0.02 / λ=0.995）
@@ -75,8 +78,8 @@ class Store:
         try:
             if conn.in_transaction:
                 conn.commit()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _ex:  # noqa: BLE001
+            logger.debug("conn pre-commit cleanup failed: %r", _ex)
         return conn
 
     @_conn.setter
@@ -98,12 +101,12 @@ class Store:
         for c in list(getattr(self, "_all_conns", [])):
             try:
                 c.close()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _ex:  # noqa: BLE001
+                logger.debug("conn close failed (ignored): %r", _ex)
         try:
             self._main_conn.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _ex:  # noqa: BLE001
+            logger.debug("main conn close failed (ignored): %r", _ex)
         self._closed = True
 
     def _commit(self) -> None:
@@ -947,8 +950,8 @@ class Store:
                 d["retrieved_ids"] = []
             try:
                 d["detail"] = json.loads(d["detail"]) if d.get("detail") else None
-            except (json.JSONDecodeError, TypeError):
-                pass
+            except (json.JSONDecodeError, TypeError) as _ex:
+                logger.debug("row detail json decode failed, keeping raw: %r", _ex)
             try:
                 d["steps"] = json.loads(d["steps"]) if d.get("steps") else []
             except (json.JSONDecodeError, TypeError):

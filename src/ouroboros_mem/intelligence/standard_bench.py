@@ -11,6 +11,10 @@ tested without network or data.
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 import json
 import math
 import os
@@ -400,8 +404,8 @@ def _run_schema_sample(sample: Sample, embedder, *, db_path: str, k: int,
                 execution_mode="benchmark", effect_status="recorded",
                 detail={"counts": _cls["counts"], "hops": _hops,
                         "schema_variant": schema_variant})
-        except Exception:  # noqa: BLE001 — audit must not break the bench
-            pass
+        except Exception as _ex:  # noqa: BLE001 — audit must not break the bench
+            logger.debug("bench failure-class record failed (ignored): %r", _ex)
         gate = compare(baseline, experiment, n_boot=n_boot, seed=0)
         extractor_stats = None
         stats_after = stats_fn() if callable(stats_fn) else None

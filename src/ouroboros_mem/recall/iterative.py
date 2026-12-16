@@ -6,6 +6,10 @@ F5：CorpusStats 走 core 指纹缓存（与 query_expanded 同口径的
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 from ..bm25 import CorpusStats
 from ..expansion import expand_terms
 from ..fts import _bm25_search, ensure_fts, fts_search
@@ -50,8 +54,8 @@ class IterativeRecall:
                 if _fp is not None:
                     try:
                         core._stats_cache = (_fp, stats)
-                    except Exception:
-                        pass
+                    except Exception as _ex:
+                        logger.debug("stats cache store failed: %r", _ex)
             seeds = [h["item"]["content"] for h in out[:3]]
             terms = expand_terms(req.q, seeds, stats, limit=3,
                                  max_df_ratio=1.0)

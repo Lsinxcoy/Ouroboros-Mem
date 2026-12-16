@@ -7,6 +7,10 @@ G2 注：long_term/short_term 两路读 ``items.tier`` 列（取值域 long/shor
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 from ..retrieval import rrf_fuse
 from .contracts import RecallResult
 from .registry import register
@@ -77,8 +81,8 @@ class GlobalRecall:
                     now, "consume", None,
                     {"query_id": str(_qid),
                      "ids": [h["item"]["id"] for h in out]})
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("global consume audit write failed (%s): %r", _qid, _ex)
         route_meta = core._record_routes(list(ROUTES), rankings, selected_ids(out))
         return RecallResult(hits=out, meta={
             "mode": "global", "routes": route_meta, "candidates": len(rows),

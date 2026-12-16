@@ -1,12 +1,15 @@
 """记忆核心 API（唯一对外入口）。"""
 import hashlib
 import json
+import logging
 import math
 import os
 import time
 import uuid
 from functools import wraps
 from concurrent.futures import ThreadPoolExecutor
+
+logger = logging.getLogger(__name__)
 
 # 被取代的正面陈述在检索里降权到这个倍数。**拍的数**（E-17 ❌）：
 # 依据只给了方向（`2603.14517` supersede、`2601.02553` 反纯累加），没给幅度。
@@ -254,8 +257,8 @@ class MemoryCore:
                     _f.write(_json.dumps(
                         {"key": key, "ts": self._clock()},
                         ensure_ascii=False) + "\n")
-            except Exception:  # noqa: BLE001 — 留痕失败不阻断读槽
-                pass
+            except Exception as _ex:  # noqa: BLE001 — 留痕失败不阻断读槽
+                logger.debug("slot read trace failed (%s): %r", key, _ex)
         return self._config.get(key, default)
 
     @property
@@ -708,8 +711,8 @@ class MemoryCore:
                     _w = _should_link(content, str(_ocontent or ""))
                     if _w > 0:
                         self._store.add_ref(_oid, item_id, "causal", weight=_w)
-            except Exception:  # noqa: BLE001 — edge gen must not break writes
-                pass
+            except Exception as _ex:  # noqa: BLE001 — edge gen must not break writes
+                logger.debug("causal edge gen failed: %r", _ex)
         for ref_id in (refs or []):
             self._store.add_ref(item_id, ref_id, "cites")
         if contradict_id and not slot_val:
@@ -1201,8 +1204,8 @@ class MemoryCore:
                                    outcome=1 if out.get("verified") else 0,
                                    detail={"procedure": name,
                                            "status": out.get("status")})
-        except Exception:
-            pass
+        except Exception as ex:
+            logger.debug("procedure effect record failed (%s): %r", name, ex)
         return out
 
     def get_procedure(self, name: str, *, scope: str | None = None) -> dict | None:
@@ -1397,8 +1400,8 @@ class MemoryCore:
                 self._recall_ledger.mark_effect(
                     str(query_id), effect,
                     str(status or ("helpful" if helpful else "unhelpful")))
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("ledger mark_effect failed (%s): %r", query_id, _ex)
         return {"updated": len(item_ids), "helpful": bool(helpful)}
 
     # ------------------------------------------------------------ S2 utility 闭环
@@ -1802,8 +1805,8 @@ class MemoryCore:
             d = dict(row)
             try:
                 d["reasons"] = json.loads(d.get("reasons") or "[]")
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("maintenance reasons json decode failed, keeping raw: %r", _ex)
             out.append(d)
         return out
 
@@ -2394,8 +2397,8 @@ class MemoryCore:
                                    execution_mode="batch",
                                    effect_status="exception",
                                    detail={"error": f"{type(ex).__name__}: {ex}"})
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("embed exception record failed: %r", _ex)
             return {"indexed": indexed, "error": f"{type(ex).__name__}: {ex}"}
         return {"indexed": indexed, "model_id": mid}
 
@@ -2634,8 +2637,8 @@ class MemoryCore:
                                    execution_mode="query",
                                    effect_status="exception",
                                    detail={"error": f"{type(ex).__name__}: {ex}"})
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("vector exception record failed: %r", _ex)
             vector_hits = []
         finally:
             if embed_pool is not None:
@@ -2748,8 +2751,8 @@ class MemoryCore:
         if rerank and self._reranker is not None:
             try:
                 out = self._reranker.rerank(str(q or ""), out, k=k)
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("rerank failed, keeping base order: %r", _ex)
         out = out[:int(k)]
         # W2: route_stats 补 F1 三件套（actual_source/degraded/degraded_reason），
         # 与 recall 路同构——旧 weights/channels 键保留兼容历史解析。
@@ -2927,8 +2930,8 @@ class MemoryCore:
                                    execution_mode="measurement",
                                    effect_status="exception",
                                    detail={"error": f"{type(ex).__name__}: {ex}"})
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("effect record failed (ignored): %r", _ex)
         res.meta["recall_id"] = qid
         return res
 
@@ -3275,8 +3278,8 @@ class MemoryCore:
                         "recall.event", None, execution_mode="measurement",
                         effect_status="exception",
                         detail={"error": f"{type(ex).__name__}: {ex}"})
-                except Exception:
-                    pass
+                except Exception as _ex:
+                    logger.debug("recall.event record failed (ignored): %r", _ex)
         # E0-2: delivered hits get access; candidates that never reached the
         # caller no longer inflate access_count.
         if track:
@@ -3380,8 +3383,8 @@ class MemoryCore:
                                    execution_mode="measurement",
                                    effect_status="exception",
                                    detail={"error": f"{type(ex).__name__}: {ex}"})
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("effect record failed (ignored): %r", _ex)
             return None
         return rid
 
@@ -3618,8 +3621,8 @@ class MemoryCore:
                 self.record_effect("expansion.gate", None, execution_mode="query",
                                    effect_status="skipped" if gate_skip else "expanded",
                                    detail={"features": gate_features})
-            except Exception:  # noqa: BLE001 — audit is best-effort
-                pass
+            except Exception as _ex:  # noqa: BLE001 — audit is best-effort
+                logger.debug("expansion.gate effect record failed: %r", _ex)
         if gate_skip:
             out_base: list[dict] = []
             for idx, h in enumerate(base[:min(5, k, len(base))]):
@@ -3656,8 +3659,8 @@ class MemoryCore:
                 if use_cache:
                     try:
                         self._stats_cache = (fp, stats)
-                    except Exception:  # noqa: BLE001 — cache is best-effort
-                        pass
+                    except Exception as _ex:  # noqa: BLE001 — cache is best-effort
+                        logger.debug("stats cache store failed: %r", _ex)
             seed_hits = base[:2]
             seeds = [str((h.get("item") or {}).get("content") or "") for h in seed_hits]
             seed_scores = [float(h.get("score") or 0.0) for h in seed_hits]
@@ -4607,8 +4610,8 @@ class MemoryCore:
                        memory_tier=str(item.get("memory_tier") or "semantic"))
         try:
             self.link_derived(r["id"], str(item_id), "supersedes")
-        except Exception:
-            pass
+        except Exception as _ex:
+            logger.debug("link_derived supersedes failed (%s): %r", item_id, _ex)
         return {"updated": True, "old_id": str(item_id), "id": r["id"],
                 "status": r.get("status")}
 
@@ -4683,8 +4686,8 @@ class MemoryCore:
         if callable(closer):
             try:
                 closer()
-            except Exception:
-                pass
+            except Exception as _ex:
+                logger.debug("embedder close failed: %r", _ex)
 
     # ---------------------------------------------------------------- 内部
     def _emit(self, type_name: str, payload: dict) -> None:

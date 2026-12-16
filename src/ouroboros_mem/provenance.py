@@ -7,6 +7,10 @@ edit/deletion inside the chain is detectable. Chain writes are opt-in via the
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 import hashlib
 import json
 
@@ -58,8 +62,8 @@ class ProvenanceLedger:
             d = dict(row)
             try:
                 d["detail"] = json.loads(d["detail"]) if d.get("detail") else None
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _ex:
+                logger.debug("provenance detail json decode failed, keeping raw: %r", _ex)
             out.append(d)
         return out
 
