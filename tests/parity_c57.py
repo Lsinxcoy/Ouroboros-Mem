@@ -355,7 +355,7 @@ def main():
     # fuse: rs 可能成功（同槽自融合），py 抛错（槽不同）——口径差异单独报告，不计 fails
     def is_err(x):
         return isinstance(x, str) and x.startswith("ERR")
-    for ek in ("revise_belief", "export_dump"):
+    for ek in ("revise_belief", "export_dump", "rebuild_page_bad"):
         okk = is_err(ro.get(ek)) and is_err(po.get(ek))
         print(f"{'PASS' if okk else 'FAIL'} {ek}_both_err")
         if not okk:
