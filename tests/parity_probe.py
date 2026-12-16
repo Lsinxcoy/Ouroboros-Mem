@@ -68,12 +68,46 @@ def compare(name, a, b):
         la = list(a) if isinstance(a, (list, tuple)) else a
         lb = list(b) if isinstance(b, (list, tuple)) else b
         return la == lb, f"rs={la} py={lb}"
+    if name in LIST_ID:
+        ia, ib = ids_of(a), ids_of(b)
+        if ia is None or ib is None:
+            return False, f"not list: {type(a).__name__} vs {type(b).__name__}"
+        if name in LIST_LEN and ia != ib:
+            # 键集粗比兜底：长度+首元素键集
+            ka = sorted(a[0].keys()) if a and isinstance(a[0], dict) else []
+            kb = sorted(b[0].keys()) if b and isinstance(b[0], dict) else []
+            return (len(ia) == len(ib) and ka == kb), f"len rs={len(ia)} py={len(ib)} keys_eq={ka == kb}"
+        sa = sorted(x for x in ia if x is not None)
+        sb = sorted(x for x in ib if x is not None)
+        return sa == sb, f"rs={len(ia)} py={len(ib)} (none-id rs={sum(1 for x in ia if x is None)} py={sum(1 for x in ib if x is None)})"
+    if name in DICT_KEYS:
+        ka, kb = keys_of(a), keys_of(b)
+        return ka == kb, f"rs keys={ka} py keys={kb}"
+    if name == "trust_threshold":
+        try:
+            return abs(float(a) - float(b)) < 1e-9, f"rs={a} py={b}"
+        except Exception:
+            return False, f"rs={a!r} py={b!r}"
     # 默认：键集/计数粗比
     return keys_of(a) == keys_of(b), f"rs={keys_of(a)} py={keys_of(b)}"
 
 
 READONLY = ["val_items", "dev_items", "heldout_items", "items_by_split",
-            "config_view", "decay_profiles"]
+            "config_view", "decay_profiles",
+            "traces", "retrieval_stats", "retrieval_events", "write_stats",
+            "route_stats", "audit", "effects", "effect_summary",
+            "provenance_chain", "verify_provenance", "schema_info", "chunks",
+            "series", "schema_links", "maintenance_receipts", "jobs_list",
+            "jobs_stats", "trust_threshold"]
+
+LIST_ID = {"val_items", "dev_items", "heldout_items", "items_by_split",
+           "traces", "retrieval_events", "audit", "effects", "effect_summary",
+           "provenance_chain", "chunks", "series", "schema_links",
+           "maintenance_receipts", "jobs_list"}
+DICT_KEYS = {"config_view", "retrieval_stats", "write_stats", "route_stats",
+             "verify_provenance", "schema_info", "jobs_stats"}
+LIST_LEN = {"retrieval_events", "audit", "effects", "provenance_chain",
+            "chunks", "maintenance_receipts", "jobs_list"}
 
 
 def main():
@@ -109,6 +143,26 @@ def main():
                 a, b = rs.config_view, pc.config_view
             elif name == "decay_profiles":
                 a, b = rs.decay_profiles(), pc.decay_profiles()
+            elif name == "trust_threshold":
+                a, b = rs.trust_threshold, pc.trust_threshold
+            elif name == "series":
+                a, b = rs.series("write"), pc.series("write")
+            elif name == "schema_links":
+                a, b = rs.schema_links(), pc.schema_links()
+            elif name == "traces":
+                a, b = rs.traces(), pc.traces()
+            elif name == "audit":
+                a, b = rs.audit(), pc.audit()
+            elif name == "route_stats":
+                a, b = rs.route_stats(), pc.route_stats()
+            elif name == "schema_info":
+                a, b = rs.schema_info(), pc.schema_info()
+            elif name == "jobs_stats":
+                a, b = rs.jobs_stats(), pc.jobs_stats()
+            elif name == "chunks":
+                a, b = rs.chunks(), pc.chunks()
+            elif name == "verify_provenance":
+                a, b = rs.verify_provenance(), pc.verify_provenance()
             else:
                 a, b = getattr(rs, name)(), getattr(pc, name)()
         except Exception as e:  # noqa: BLE001
