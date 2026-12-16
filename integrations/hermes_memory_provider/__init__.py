@@ -73,6 +73,27 @@ class OuroborosMemoryProvider:
         return len(t) < 2
 
     @staticmethod
+    def _turn_helpful(user_content: str, assistant_content: str, messages) -> bool:
+        """回合质量信号（P0-3，2026-12-16）：框架 sync_turn 签名不传结局，
+        故用启发式判本轮投递是否算 helpful——空回复/无工具痕迹的超短回复
+        判 False，其余 True。判 False 只影响 effect 计分（侧车 helpful 率
+        不再恒 1.0），不影响回合写入本身。"""
+        resp = str(assistant_content or "")
+        if not resp.strip():
+            return False
+        if len(resp.strip()) < 20:
+            # 有工具调用痕迹的短回复仍算正常交付
+            if messages:
+                try:
+                    if any(isinstance(m, dict) and m.get("role") == "tool"
+                           for m in messages):
+                        return True
+                except Exception:
+                    pass
+            return False
+        return True
+
+    @staticmethod
     def _is_short_receipt(text: str) -> bool:
         """S1 三过滤③：短回执形态（工具回执/状态行）且无完整自然句。
 
@@ -597,10 +618,12 @@ class OuroborosMemoryProvider:
         if _pend:
             try:
                 _items = [_pend] if isinstance(_pend, tuple) else list(_pend)
+                _helpful = self._turn_helpful(user_content, assistant_content, messages)
                 for _rid, _ids in _items:
                     if _rid and _ids:
-                        core.record_utility(list(_ids), helpful=True,
-                                            query_id=str(_rid))
+                        core.record_utility(list(_ids), helpful=_helpful,
+                                            query_id=str(_rid),
+                                            effect=1.0 if _helpful else 0.0)
             except Exception:  # noqa: BLE001 — measurement must not break turns
                 pass
             self._pending_utility = None
