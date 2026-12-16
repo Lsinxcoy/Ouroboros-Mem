@@ -23,14 +23,18 @@ SRC = {"type": "interaction", "trust": 0.9, "ref": "test:d4"}
 class FakeVectorIndex:
     def __init__(self):
         self.rows = {}
+        self.upserts = 0
+        self.searches = 0
 
     def upsert(self, item_id, vector, *, model_id, content_hash, ts):
+        self.upserts += 1
         self.rows[item_id] = (len(vector), model_id)
 
     def remove(self, item_id):
         self.rows.pop(item_id, None)
 
     def search(self, vector, *, k, model_id, allowed_item_ids=None):
+        self.searches += 1
         return []
 
     def rebuild(self, items):
@@ -38,7 +42,11 @@ class FakeVectorIndex:
 
 
 class FakeReranker:
+    def __init__(self):
+        self.calls = 0
+
     def rerank(self, query, hits, *, k):
+        self.calls += 1
         return list(reversed(hits))[:k]
 
 
@@ -174,6 +182,19 @@ def scenario(core, label):
     w2 = core.write("semantic", "ouroboros nfkc probe", SRC)
     out["nfkc_status"] = [w1.get("status"), w2.get("status")]
     out["nfkc_ids_same"] = w1.get("id") == w2.get("id")
+
+    # --- 8) 宿主 reranker + vector_index 接线（hybrid_v2 路径） ---
+    vi2, rr2 = FakeVectorIndex(), FakeReranker()
+    core.bind_intelligence(embedder=FakeEmbedder(dim=8), vector_index=vi2, reranker=rr2)
+    out["h_index"] = core.index_items()
+    out["h_vi_upserts"] = vi2.upserts
+    h1 = core.query_hybrid_v2("部署", k=5, rerank=False, return_meta=True)
+    out["h_hits_norerank"] = [h["item"]["id"] for h in h1.get("hits", [])]
+    out["h_vi_searches"] = vi2.searches
+    out["h_rr_calls_0"] = rr2.calls
+    h2 = core.query_hybrid_v2("部署", k=5, rerank=True, return_meta=True)
+    out["h_rr_calls_1"] = rr2.calls
+    out["h_vi_searches_2"] = vi2.searches
 
     return out
 
