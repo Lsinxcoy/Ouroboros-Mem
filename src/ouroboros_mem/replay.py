@@ -96,6 +96,9 @@ def policy_sweep(core, *, since: float | None = None, limit: int = 5000) -> dict
     return {
         "status": "ok",
         "n_rows": len(rows),
+        # unlabeled 并排报告（P1-1，2026-12-16）：NULL 存量不可回填是设计口径，
+        # 分母须诚实——labeled 商之外报总量。
+        "unlabeled": sum(1 for r in rows if not r.get("effect_status")),
         "unparsed": unparsed,
         "by_mode": by_mode,
         "by_policy": by_policy,
