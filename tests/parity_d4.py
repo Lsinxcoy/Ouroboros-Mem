@@ -44,9 +44,11 @@ class FakeVectorIndex:
 class FakeReranker:
     def __init__(self):
         self.calls = 0
+        self.last_n = 0
 
     def rerank(self, query, hits, *, k):
         self.calls += 1
+        self.last_n = len(hits)
         return list(reversed(hits))[:k]
 
 
@@ -190,10 +192,14 @@ def scenario(core, label):
     out["h_vi_upserts"] = vi2.upserts
     h1 = core.query_hybrid_v2("部署", k=5, rerank=False, return_meta=True)
     out["h_hits_norerank"] = [h["item"]["id"] for h in h1.get("hits", [])]
+    out["h_channels"] = h1.get("channels")
+    out["h_weights_keys"] = sorted((h1.get("weights") or {}).keys())
     out["h_vi_searches"] = vi2.searches
     out["h_rr_calls_0"] = rr2.calls
     h2 = core.query_hybrid_v2("部署", k=5, rerank=True, return_meta=True)
+    out["h_hit_ids_rerank"] = [h["item"]["id"] for h in h2.get("hits", [])]
     out["h_rr_calls_1"] = rr2.calls
+    out["h_rr_last_n"] = rr2.last_n
     out["h_vi_searches_2"] = vi2.searches
 
     return out
