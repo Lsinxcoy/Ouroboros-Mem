@@ -513,8 +513,52 @@ class OuroborosMemoryProvider:
                 return ""
         except Exception:
             pass
+        # D6.2：prefetch 短缓存（TTL 30s；item 计数漂移即失效；命中不重发 attribute_recall）。
+        _qkey = self._fingerprint(q)
+        _sess = str(session_id or getattr(self, "_session_id", "") or "")
+        _cache = getattr(self, "_prefetch_cache", None)
+        if _cache is None:
+            from collections import OrderedDict
+            _cache = OrderedDict()
+            self._prefetch_cache = _cache
+        try:
+            _pmode = "hybrid_v2" if self._should_hybrid(q) else "lexical"
+        except Exception:  # noqa: BLE001 — cache must never break prefetch
+            _pmode = None
+        _ent = _cache.get(_qkey) if _pmode is not None else None
+        if _ent is not None:
+            if (time.monotonic() - float(_ent.get("ts", 0.0)) > 30.0
+                    or _ent.get("mode") != _pmode or _ent.get("session") != _sess):
+                _cache.pop(_qkey, None)
+                _ent = None
+            else:
+                try:
+                    _cnt_now = core.stats().get("count")
+                except Exception:  # noqa: BLE001
+                    _cnt_now = None
+                if _cnt_now is None:
+                    _cache.pop(_qkey, None)
+                    _ent = None
+                elif _ent.get("count") is None:
+                    _ent["count"] = _cnt_now
+                elif _ent.get("count") != _cnt_now:
+                    _cache.pop(_qkey, None)
+                    _ent = None
+        if _ent is not None:
+            _cache.move_to_end(_qkey)
+            self._last_recall_count = int(_ent.get("hits_n") or 0)
+            self._record(
+                "prefetch", status="hit" if _ent.get("hits_n") else "empty",
+                mode=_ent.get("mode"), hits=_ent.get("hits_n") or 0,
+                injected_chars=len(_ent.get("text") or ""),
+                latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                cache="hit", query_len=len(q), query_sha256=_qkey,
+                top_id=_ent.get("top_id"), top_score=_ent.get("top_score"),
+            )
+            return _ent.get("text") or ""
         recall_id = None
         mode = "lexical"
+        _t_q = time.perf_counter()
         try:
             if self._should_hybrid(q):
                 mode = "hybrid_v2"
@@ -547,6 +591,7 @@ class OuroborosMemoryProvider:
                     result = core.recall(q, k=5, mode="by_query")
                 hits = list(result.hits or [])
                 recall_id = (result.meta or {}).get("recall_id")
+            _query_ms = round((time.perf_counter() - _t_q) * 1000, 2)
             if recall_id:
                 _delivered = [h.get("item", {}).get("id") for h in hits
                               if isinstance(h, dict) and h.get("item")]
@@ -586,10 +631,21 @@ class OuroborosMemoryProvider:
             injected_chars=len(injected),
             latency_ms=round((time.perf_counter() - started) * 1000, 2),
             query_len=len(q),
-            query_sha256=self._fingerprint(q),
+            query_sha256=_qkey,
             top_id=(top.get("item") or {}).get("id"),
             top_score=top.get("score"),
+            query_ms=_query_ms,
         )
+        if _pmode is not None:
+            _cache[_qkey] = {
+                "ts": time.monotonic(), "text": injected, "mode": _pmode,
+                "session": _sess, "hits_n": len(hits), "count": None,
+                "top_id": (top.get("item") or {}).get("id"),
+                "top_score": top.get("score"),
+            }
+            _cache.move_to_end(_qkey)
+            while len(_cache) > 64:
+                _cache.popitem(last=False)
         return injected
 
     def recall_status(self):
@@ -612,6 +668,7 @@ class OuroborosMemoryProvider:
             )
             return
         session = str(session_id or self._session_id or "")
+        _t_util = time.perf_counter()
         # W4 (spec §11): 回合结束回填上一轮投递效用（fail-open，不阻断写回合）。
         # (queue, 2026-12-15: 旧单槽 tuple 兼容；队列排空全部回填再清空)
         _pend = getattr(self, "_pending_utility", None)
@@ -627,6 +684,7 @@ class OuroborosMemoryProvider:
             except Exception:  # noqa: BLE001 — measurement must not break turns
                 pass
             self._pending_utility = None
+        _utility_ms = round((time.perf_counter() - _t_util) * 1000, 2)
         # S2 working_state 触碰（槽 ws_touch_on_turn 默认关）：每回合建行/更新时间戳，
         # 不写 goal（goal 只由 R2 计划写）、state 合并不覆盖（update 的 state 是整替）。
         # fail-open：异常只跳过本轮触碰，不阻断写回合。
@@ -665,6 +723,7 @@ class OuroborosMemoryProvider:
         failed = 0
         chars = 0
         roles = []
+        _t_write = time.perf_counter()
         for role, text in (("user", user_content), ("assistant", assistant_content)):
             text = str(text or "").strip()
             if not text:
@@ -692,13 +751,18 @@ class OuroborosMemoryProvider:
                     written_ids.append(result["id"])
             except Exception as exc:  # noqa: BLE001 — turn writes must not break Hermes
                 failed += 1
+        _write_ms = round((time.perf_counter() - _t_write) * 1000, 2)
+        _t_index = time.perf_counter()
         if written_ids:
             self._index_ids(written_ids)
+        _index_ms = round((time.perf_counter() - _t_index) * 1000, 2)
         self._record(
             "sync_turn",
             status="ok" if not failed else "partial",
             written=written, failed=failed, chars=chars, roles=roles,
             latency_ms=round((time.perf_counter() - started) * 1000, 2),
+            phases={"write_ms": _write_ms, "index_ms": _index_ms,
+                    "utility_ms": _utility_ms},
         )
 
     def on_memory_write(self, action: str, target: str, content: str,
